@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   places:
@@ -32,20 +33,29 @@ jobs:
   map:
     name: 3D driving map of Tanzania
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
       - name: Build the map with Planetiler (OpenStreetMap data)
         run: |
-          curl -fL --retry 3 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
-          java -Xmx10g -jar planetiler.jar --download --area=tanzania --output=tanzania.pmtiles --force
-          ls -la tanzania.pmtiles
+          set -o pipefail
+          mkdir -p data
+          docker run --rm -e JAVA_TOOL_OPTIONS="-Xmx10g" -v "$PWD/data:/data" ghcr.io/onthegomap/planetiler:latest \
+            --download --area=tanzania --output=/data/tanzania.pmtiles --force 2>&1 | tee map.log
+          ls -la data/tanzania.pmtiles
+      - name: Report map errors
+        if: failure()
+        run: |
+          { echo "Map build ${{ github.run_number }} failed."; echo '```'; tail -60 map.log 2>/dev/null || echo "no log"; echo '```'; } > errors.md
+          gh issue create --title "Map build ${{ github.run_number }} failed" --body-file errors.md
       - uses: actions/upload-artifact@v4
         with:
           name: tanzania-pmtiles
-          path: tanzania.pmtiles
+          path: data/tanzania.pmtiles
           compression-level: 0
 
   publish:
