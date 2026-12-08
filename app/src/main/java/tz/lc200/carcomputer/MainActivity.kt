@@ -50,6 +50,8 @@ import kotlin.math.roundToInt
 class MainActivity : Activity() {
 
     companion object {
+        /** The open dashboard, so the charger watcher can tell it when the car turns off or on. */
+        @Volatile var current: MainActivity? = null
         private const val REQ_PERMS = 1
         private const val REQ_MAP = 11
         private const val REQ_PLACES = 12
@@ -185,6 +187,15 @@ class MainActivity : Activity() {
             }
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // When the car turns on, light up the screen and show over the lock screen.
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
+        current = this
         setContentView(R.layout.activity_main)
         goFullScreen()
         prefs = getSharedPreferences("lc200", Context.MODE_PRIVATE)
@@ -271,6 +282,80 @@ class MainActivity : Activity() {
 
         askPermissions()
         ui.post(tick)
+        if (CarPowerService.enabled(this)) CarPowerService.start(this)
+        ui.postDelayed({ checkStartWithCarSetup() }, 4000)
+    }
+
+    // ---------- Start and stop with the car ----------
+
+    private var closeDialog: AlertDialog? = null
+    private val closeNow = Runnable { closeForCarOff() }
+
+    /** Charging stopped: the car is off. Close after a minute unless you tap Keep open. */
+    fun onCarOff() = ui.post {
+        if (closeDialog?.isShowing == true) return@post
+        closeDialog = AlertDialog.Builder(this)
+            .setTitle("Car switched off")
+            .setMessage("Closing in 60 seconds.")
+            .setPositiveButton("Close now") { _, _ -> closeForCarOff() }
+            .setNegativeButton("Keep open") { _, _ -> ui.removeCallbacks(closeNow) }
+            .setCancelable(false)
+            .show()
+        ui.postDelayed(closeNow, 60_000)
+    }
+
+    /** Charging started again (car back on) before we closed. */
+    fun onCarOn() = ui.post {
+        ui.removeCallbacks(closeNow)
+        closeDialog?.dismiss()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (obd == null) { autoConnectTried = false; autoConnect() }
+    }
+
+    private fun closeForCarOff() {
+        ui.removeCallbacks(closeNow)
+        closeDialog?.dismiss()
+        obd?.stop()
+        obd = null
+        fuel.save()
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        finishAndRemoveTask()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("carOn", false)) onCarOn()
+    }
+
+    /** One-time setup so Android lets the app open itself and keep watching the charger. */
+    private fun checkStartWithCarSetup(force: Boolean = false) {
+        if (!CarPowerService.enabled(this)) return
+        if (!force && prefs.getBoolean("askedStartWithCar", false)) return
+        val needOverlay = Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        val needBattery = Build.VERSION.SDK_INT >= 23 && pm != null && !pm.isIgnoringBatteryOptimizations(packageName)
+        if (!needOverlay && !needBattery) return
+        prefs.edit().putBoolean("askedStartWithCar", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("Start with the car")
+            .setMessage(
+                "So the app can open by itself when you start the car, Android needs two settings:\n\n" +
+                    (if (needOverlay) "1. Appear on top: switch it on for LC200 Car Computer.\n" else "") +
+                    (if (needBattery) "2. Battery: allow it to run in the background.\n" else "") +
+                    "\nKeep the phone switched on (asleep is fine) and plugged into the car's USB."
+            )
+            .setPositiveButton("Set up") { _, _ ->
+                if (needBattery) try {
+                    @SuppressLint("BatteryLife")
+                    val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, android.net.Uri.parse("package:$packageName"))
+                    startActivity(i)
+                } catch (_: Exception) {}
+                if (needOverlay) try {
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")))
+                } catch (_: Exception) {}
+            }
+            .setNegativeButton("Not now", null)
+            .show()
     }
 
     override fun onStart() { super.onStart(); mapView.onStart() }
@@ -279,6 +364,7 @@ class MainActivity : Activity() {
         mapView.onResume()
         goFullScreen()
         if (!gpsStarted && granted(Manifest.permission.ACCESS_FINE_LOCATION)) startGps()
+        if (obd == null && hasBtPerms()) autoConnect()
     }
     override fun onPause() { mapView.onPause(); super.onPause() }
     override fun onStop() { mapView.onStop(); super.onStop() }
@@ -286,6 +372,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); mapView.onSaveInstanceState(outState) }
 
     override fun onDestroy() {
+        if (current === this) current = null
         ui.removeCallbacksAndMessages(null)
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         obd?.stop()
@@ -838,6 +925,18 @@ class MainActivity : Activity() {
             flash(if (navMap.northUp) "North stays at the top" else "Map turns with the car")
         })
         actions.add(Pair("Notifications") { notificationsDialog() })
+        val withCar = CarPowerService.enabled(this)
+        actions.add(Pair(if (withCar) "Start with the car: ON (tap to turn off)" else "Start with the car: OFF (tap to turn on)") {
+            prefs.edit().putBoolean("startWithCar", !withCar).apply()
+            if (!withCar) {
+                CarPowerService.start(this)
+                checkStartWithCarSetup(force = true)
+                flash("The app will open when the car charger switches on")
+            } else {
+                stopService(Intent(this, CarPowerService::class.java))
+                flash("Start with the car is off")
+            }
+        })
         actions.add(Pair("Setup: load map and places") { setupDialog() })
         if (updater.available == 0) actions.add(Pair("Check for app update") {
             flash("Checking for updates")
@@ -883,14 +982,45 @@ class MainActivity : Activity() {
 
     // ---------- OBD ----------
 
+    private fun looksLikeObd(name: String?): Boolean {
+        val n = (name ?: return false).lowercase()
+        return listOf("obd", "vgate", "icar", "vlink", "v-link", "elm327", "elm 327").any { n.contains(it) }
+    }
+
+    /** Connect to the iCar by itself: the saved one, else any paired or nearby adapter with an OBD-like name. */
     @SuppressLint("MissingPermission")
     private fun autoConnect() {
-        if (autoConnectTried) return
+        if (autoConnectTried || obd != null) return
         autoConnectTried = true
-        val addr = prefs.getString("obd", null) ?: return
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return
-        if (!adapter.isEnabled) return
-        try { connectObd(adapter.getRemoteDevice(addr)) } catch (_: Exception) {}
+        if (!adapter.isEnabled) {
+            try { startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Exception) {}
+            autoConnectTried = false // try again when we come back
+            return
+        }
+        val addr = prefs.getString("obd", null)
+        if (addr != null) {
+            try { connectObd(adapter.getRemoteDevice(addr)); return } catch (_: Exception) {}
+        }
+        adapter.bondedDevices?.firstOrNull { looksLikeObd(it.name) }?.let {
+            flash("Connecting to ${it.name}")
+            connectObd(it)
+            return
+        }
+        // Not paired yet: look for it nearby for 15 seconds
+        val scanner = adapter.bluetoothLeScanner ?: return
+        val scan = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val d = result.device
+                if (obd == null && looksLikeObd(d.name)) {
+                    try { scanner.stopScan(this) } catch (_: Exception) {}
+                    flash("Found ${d.name}, connecting")
+                    connectObd(d)
+                }
+            }
+        }
+        try { scanner.startScan(scan) } catch (_: Exception) { return }
+        ui.postDelayed({ try { scanner.stopScan(scan) } catch (_: Exception) {} }, 15_000)
     }
 
     private fun connectObd(device: BluetoothDevice) {
