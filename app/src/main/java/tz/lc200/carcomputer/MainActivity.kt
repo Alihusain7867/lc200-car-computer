@@ -120,6 +120,46 @@ class MainActivity : Activity() {
     private var destLabel = ""
 
     private var sensorManager: SensorManager? = null
+    private var compassHeading: Double? = null
+    private var compassX = 0.0
+    private var compassY = 0.0
+
+    /** Phone compass: which way the car points, from the rotation sensor. Works upright or flat. */
+    private val compass = object : android.hardware.SensorEventListener {
+        private val r = FloatArray(9)
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            SensorManager.getRotationMatrixFromVector(r, e.values)
+            // World axes: x = east, y = north, z = up. Column k of r is device axis k in world coordinates.
+            val backZ = -r[8]
+            val (vx, vy) = if (kotlin.math.abs(backZ) < 0.75) {
+                // Phone standing up on the dash: the back of the phone points forward.
+                Pair(-r[2].toDouble(), -r[5].toDouble())
+            } else {
+                // Phone lying flat: the top of the screen points forward.
+                @Suppress("DEPRECATION")
+                val rot = windowManager.defaultDisplay.rotation
+                when (rot) {
+                    android.view.Surface.ROTATION_90 -> Pair(r[0].toDouble(), r[3].toDouble())
+                    android.view.Surface.ROTATION_270 -> Pair(-r[0].toDouble(), -r[3].toDouble())
+                    android.view.Surface.ROTATION_180 -> Pair(-r[1].toDouble(), -r[4].toDouble())
+                    else -> Pair(r[1].toDouble(), r[4].toDouble())
+                }
+            }
+            val len = kotlin.math.sqrt(vx * vx + vy * vy)
+            if (len < 0.2) return
+            // Smooth it so the arrow doesn't jitter
+            compassX = compassX * 0.85 + vx / len * 0.15
+            compassY = compassY * 0.85 + vy / len * 0.15
+            val h = (Math.toDegrees(kotlin.math.atan2(compassX, compassY)) + 360) % 360
+            compassHeading = h
+            if (!movingWithGps()) navMap.turnTo(h)
+        }
+        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+
+    /** True when GPS gives a fresh direction of travel (moving faster than ~10 km/h). */
+    private fun movingWithGps(): Boolean =
+        System.currentTimeMillis() - lastGpsFix < 3000 && gpsSpeedKmh > 10
     private val detector = BumpDetector { severity -> ui.post { onBumpHit(severity) } }
 
     private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
@@ -178,6 +218,7 @@ class MainActivity : Activity() {
             mapView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
         navMap = NavMap(mapView)
+        navMap.northUp = prefs.getBoolean("northUp", false)
         navMap.onFollowChanged = { following -> btnRecenter.visibility = if (following) View.GONE else View.VISIBLE }
         navMap.onError = { msg -> flash("Map problem, ${msg.take(80)}") }
         val goodMap = mapFile().exists() && isPmtiles(mapFile())
@@ -233,7 +274,12 @@ class MainActivity : Activity() {
     }
 
     override fun onStart() { super.onStart(); mapView.onStart() }
-    override fun onResume() { super.onResume(); mapView.onResume(); goFullScreen() }
+    override fun onResume() {
+        super.onResume()
+        mapView.onResume()
+        goFullScreen()
+        if (!gpsStarted && granted(Manifest.permission.ACCESS_FINE_LOCATION)) startGps()
+    }
     override fun onPause() { mapView.onPause(); super.onPause() }
     override fun onStop() { mapView.onStop(); super.onStop() }
     override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
@@ -244,6 +290,7 @@ class MainActivity : Activity() {
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         obd?.stop()
         sensorManager?.unregisterListener(detector)
+        sensorManager?.unregisterListener(compass)
         if (gpsStarted) getSystemService(LocationManager::class.java)?.let { lm ->
             lm.removeUpdates(gpsListener)
             lm.removeUpdates(roughListener)
@@ -353,7 +400,18 @@ class MainActivity : Activity() {
     }
 
     private fun onPermsReady() {
-        if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) startGps() else flash("Location permission is needed for GPS")
+        if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
+            startGps()
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Precise location is off")
+                .setMessage("Satellite GPS needs precise location. Tap Open settings, then Permissions, Location, and switch on Use precise location.")
+                .setPositiveButton("Open settings") { _, _ ->
+                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+                }
+                .setNegativeButton("Later", null)
+                .show()
+        }
         startSensors()
         if (hasBtPerms()) autoConnect()
     }
@@ -549,7 +607,7 @@ class MainActivity : Activity() {
     private fun onRoughLocation(loc: Location) {
         if (System.currentTimeMillis() - lastGpsFix < 10_000) return // satellite GPS is working: ignore
         lastLoc = loc
-        navMap.update(loc.latitude, loc.longitude, heading, 0.0)
+        navMap.update(loc.latitude, loc.longitude, compassHeading ?: heading, 0.0)
         refreshMarkers(false)
         updateDestination(loc)
     }
@@ -558,7 +616,7 @@ class MainActivity : Activity() {
         lastGpsFix = System.currentTimeMillis()
         lastLoc = loc
         gpsSpeedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0
-        if (loc.hasBearing() && loc.speed > 2) heading = loc.bearing.toDouble()
+        heading = if (loc.hasBearing() && loc.speed > 3) loc.bearing.toDouble() else (compassHeading ?: heading)
         val speed = obdData.speed?.toDouble() ?: gpsSpeedKmh
         navMap.update(loc.latitude, loc.longitude, heading, speed)
         refreshMarkers(false)
@@ -717,6 +775,7 @@ class MainActivity : Activity() {
         val sm = getSystemService(SensorManager::class.java) ?: return
         val acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
         sm.registerListener(detector, acc, SensorManager.SENSOR_DELAY_GAME)
+        sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let { sm.registerListener(compass, it, SensorManager.SENSOR_DELAY_UI) }
         sensorManager = sm
     }
 
@@ -773,6 +832,11 @@ class MainActivity : Activity() {
         actions.add(Pair("Filled up: full tank") { fullTankDialog() })
         actions.add(Pair("Engine fault codes") { showCodes() })
         actions.add(Pair("Show whole route (zoom out)") { navMap.overview() })
+        actions.add(Pair(if (navMap.northUp) "Map turns with the car" else "Keep north at the top") {
+            navMap.northUp = !navMap.northUp
+            prefs.edit().putBoolean("northUp", navMap.northUp).apply()
+            flash(if (navMap.northUp) "North stays at the top" else "Map turns with the car")
+        })
         actions.add(Pair("Notifications") { notificationsDialog() })
         actions.add(Pair("Setup: load map and places") { setupDialog() })
         if (updater.available == 0) actions.add(Pair("Check for app update") {
@@ -942,6 +1006,8 @@ class MainActivity : Activity() {
             append("\nMap camera: ").append(navMap.cameraText())
             append("\nGPS: ").append(if (loc == null) "no position yet" else String.format(Locale.US, "%.4f, %.4f (%s)", loc.latitude, loc.longitude, if (System.currentTimeMillis() - lastGpsFix < 5000) "satellite fix" else "approximate"))
             append("\nSatellites: $satsUsed used, $satsSeen seen")
+            append("\nPrecise location allowed: ").append(if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) "yes" else "NO")
+            append("\nCompass: ").append(compassHeading?.let { "${it.roundToInt()}° (${Geo.compass(it)})" } ?: "no reading")
             append("\nApp version: ").append(packageManager.getPackageInfo(packageName, 0).versionName)
             append("\n\n").append(navMap.diagnostics())
             val errs = MapLog.recent()

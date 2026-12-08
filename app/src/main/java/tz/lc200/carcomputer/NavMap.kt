@@ -40,6 +40,11 @@ class NavMap(private val mapView: MapView) {
     private var lastPos: Pair<Double, Double>? = null
     private var lastSpeed = 0.0
 
+    /** True: north stays at the top and only the arrow turns. False: the map turns with you. */
+    var northUp = false
+    private var lastHeadingAt = 0L
+    private var lastHeadingSent = Double.NaN
+
     /** Added to the automatic zoom by the + and − buttons. */
     var zoomOffset = 0.0
         private set
@@ -232,11 +237,37 @@ class NavMap(private val mapView: MapView) {
             .target(LatLng(lat, lon))
             .zoom(z)
             .tilt(if (sp > 5) 58.0 else 45.0)
-            .bearing(heading ?: m.cameraPosition.bearing)
+            .bearing(if (northUp) 0.0 else (heading ?: m.cameraPosition.bearing))
             // Push the vehicle low on screen (more road ahead) and clear of the side panel.
             .padding(leftInset.toDouble(), h * 0.42, 0.0, 0.0)
             .build()
         m.easeCamera(CameraUpdateFactory.newCameraPosition(pos), 900)
+    }
+
+    /**
+     * Turn the arrow (and the map, unless north-up) to [heading] without moving the camera's position.
+     * Used for the compass when stopped or before GPS locks. Limited to a few updates a second.
+     */
+    fun turnTo(heading: Double) {
+        val now = System.currentTimeMillis()
+        if (now - lastHeadingAt < 200) return
+        if (!lastHeadingSent.isNaN() && angleDelta(heading, lastHeadingSent) < 2.0) return
+        lastHeadingAt = now
+        lastHeadingSent = heading
+        val pos = lastPos
+        if (pos != null) {
+            val car = Feature.fromGeometry(Point.fromLngLat(pos.second, pos.first))
+            car.addNumberProperty("bearing", heading)
+            lastCar = car
+            carSource?.setGeoJson(car)
+        }
+        val m = map ?: return
+        if (following && !northUp) m.easeCamera(CameraUpdateFactory.bearingTo(heading), 250)
+    }
+
+    private fun angleDelta(a: Double, b: Double): Double {
+        val d = Math.abs(a - b) % 360
+        return if (d > 180) 360 - d else d
     }
 
     /** + / − buttons: adjust the zoom but keep following. */
