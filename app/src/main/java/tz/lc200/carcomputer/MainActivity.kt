@@ -108,6 +108,10 @@ class MainActivity : Activity() {
     private var heading: Double? = null
     private var gpsSpeedKmh = 0.0
     private var gpsStarted = false
+    private var lastGpsFix = 0L
+    @Volatile private var satsUsed = 0
+    @Volatile private var satsSeen = 0
+    private var gnssCallback: Any? = null
     private var autoConnectTried = false
 
     // Destination
@@ -240,7 +244,11 @@ class MainActivity : Activity() {
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         obd?.stop()
         sensorManager?.unregisterListener(detector)
-        if (gpsStarted) getSystemService(LocationManager::class.java)?.removeUpdates(gpsListener)
+        if (gpsStarted) getSystemService(LocationManager::class.java)?.let { lm ->
+            lm.removeUpdates(gpsListener)
+            lm.removeUpdates(roughListener)
+            if (Build.VERSION.SDK_INT >= 24) (gnssCallback as? android.location.GnssStatus.Callback)?.let { lm.unregisterGnssStatusCallback(it) }
+        }
         trip?.close()
         fuel.save()
         tts?.shutdown()
@@ -381,13 +389,18 @@ class MainActivity : Activity() {
 
         val d = obdData
         val speedKmh = d.speed?.toDouble() ?: gpsSpeedKmh
-        val gpsOk = lastLoc != null
+        val gpsOk = System.currentTimeMillis() - lastGpsFix < 5_000
         val obdText = when {
             d.connected -> "iCar connected"
             d.status.contains("connecting") -> "iCar connecting"
             else -> "iCar not connected"
         }
-        gauge.update(speedKmh.toFloat(), d.rpm, obdText + (if (gpsOk) "   GPS locked" else "   GPS searching"), d.connected && gpsOk)
+        val gpsText = when {
+            gpsOk -> "   GPS locked"
+            lastLoc != null -> "   GPS approximate ($satsUsed/$satsSeen sat)"
+            else -> "   GPS searching ($satsUsed/$satsSeen sat)"
+        }
+        gauge.update(speedKmh.toFloat(), d.rpm, obdText + gpsText, d.connected && gpsOk)
 
         val cool = d.coolant
         tileCoolant.set(
@@ -479,19 +492,70 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Satellite GPS for driving, plus Wi-Fi/network position while the satellites lock. */
     @SuppressLint("MissingPermission")
     private fun startGps() {
         if (gpsStarted) return
         val lm = getSystemService(LocationManager::class.java) ?: return
+        if (Build.VERSION.SDK_INT >= 28 && !lm.isLocationEnabled) {
+            AlertDialog.Builder(this)
+                .setTitle("Location is switched off")
+                .setMessage("Turn on Location so the map can show where you are.")
+                .setPositiveButton("Open settings") { _, _ ->
+                    startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                }
+                .setNegativeButton("Later", null)
+                .show()
+        }
         try {
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper())
             gpsStarted = true
         } catch (e: Exception) {
             flash("GPS error: ${e.message}")
         }
+        for (prov in listOf(LocationManager.NETWORK_PROVIDER, "fused")) {
+            try {
+                if (lm.allProviders.contains(prov)) lm.requestLocationUpdates(prov, 2000L, 0f, roughListener, Looper.getMainLooper())
+            } catch (_: Exception) {}
+        }
+        // Show where you were last, straight away
+        val last = listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
+            .mapNotNull { try { lm.getLastKnownLocation(it) } catch (_: Exception) { null } }
+            .maxByOrNull { it.time }
+        if (last != null && lastLoc == null) onRoughLocation(last)
+        if (Build.VERSION.SDK_INT >= 24) {
+            val cb = object : android.location.GnssStatus.Callback() {
+                override fun onSatelliteStatusChanged(status: android.location.GnssStatus) {
+                    var used = 0
+                    for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
+                    satsUsed = used
+                    satsSeen = status.satelliteCount
+                }
+            }
+            try {
+                lm.registerGnssStatusCallback(cb, ui)
+                gnssCallback = cb
+            } catch (_: Exception) {}
+        }
+    }
+
+    /** Approximate position (Wi-Fi, mobile network, last known), used only until satellite GPS locks. */
+    private val roughListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) {
+            onRoughLocation(location)
+        }
+    }
+
+    private fun onRoughLocation(loc: Location) {
+        if (System.currentTimeMillis() - lastGpsFix < 10_000) return // satellite GPS is working: ignore
+        lastLoc = loc
+        navMap.update(loc.latitude, loc.longitude, heading, 0.0)
+        refreshMarkers(false)
+        updateDestination(loc)
     }
 
     private fun onLocation(loc: Location) {
+        lastGpsFix = System.currentTimeMillis()
         lastLoc = loc
         gpsSpeedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0
         if (loc.hasBearing() && loc.speed > 2) heading = loc.bearing.toDouble()
@@ -876,7 +940,8 @@ class MainActivity : Activity() {
             append(if (!f.exists()) "not loaded" else "${f.length() / 1048576} MB, " + (if (isPmtiles(f)) "valid 3D map" else "WRONG FILE (old map)"))
             append("\nLabel fonts in app: ").append(if (glyphs > 0) "yes ($glyphs files)" else "missing")
             append("\nMap camera: ").append(navMap.cameraText())
-            append("\nGPS: ").append(if (loc == null) "no position yet" else String.format(Locale.US, "%.4f, %.4f", loc.latitude, loc.longitude))
+            append("\nGPS: ").append(if (loc == null) "no position yet" else String.format(Locale.US, "%.4f, %.4f (%s)", loc.latitude, loc.longitude, if (System.currentTimeMillis() - lastGpsFix < 5000) "satellite fix" else "approximate"))
+            append("\nSatellites: $satsUsed used, $satsSeen seen")
             append("\nApp version: ").append(packageManager.getPackageInfo(packageName, 0).versionName)
             append("\n\n").append(navMap.diagnostics())
             val errs = MapLog.recent()
