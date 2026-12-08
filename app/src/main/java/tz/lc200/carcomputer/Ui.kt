@@ -504,3 +504,64 @@ class RoundButton @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? =
         invalidate()
     }
 }
+
+/** One rounded control with + on top and − below, like Google Maps. */
+class ZoomPillView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
+    var onZoom: ((Double) -> Unit)? = null
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val rect = RectF()
+    private var pressedHalf = 0 // 1 = top, -1 = bottom
+
+    init {
+        isClickable = true
+        elevation = dp(6f)
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, view.width / 2f)
+            }
+        }
+    }
+
+    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
+        val top = e.y < height / 2f
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> { pressedHalf = if (top) 1 else -1; invalidate() }
+            android.view.MotionEvent.ACTION_UP -> {
+                if (pressedHalf != 0) onZoom?.invoke(if (top) 1.0 else -1.0)
+                pressedHalf = 0; invalidate(); performClick()
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> { pressedHalf = 0; invalidate() }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        p.style = Paint.Style.FILL
+        p.color = Pal.PANEL
+        rect.set(0f, 0f, w, h)
+        c.drawRoundRect(rect, w / 2, w / 2, p)
+        if (pressedHalf != 0) {
+            p.color = Pal.TILE
+            c.save()
+            c.clipRect(0f, if (pressedHalf == 1) 0f else h / 2, w, if (pressedHalf == 1) h / 2 else h)
+            c.drawRoundRect(rect, w / 2, w / 2, p)
+            c.restore()
+        }
+        p.color = Pal.TRACK
+        p.strokeWidth = dp(1.5f)
+        c.drawLine(w * 0.25f, h / 2, w * 0.75f, h / 2, p)
+        p.color = Pal.ACCENT
+        p.strokeWidth = dp(3f)
+        p.strokeCap = Paint.Cap.ROUND
+        val s = w * 0.2f
+        val cy1 = h * 0.25f
+        val cy2 = h * 0.75f
+        c.drawLine(w / 2 - s, cy1, w / 2 + s, cy1, p)
+        c.drawLine(w / 2, cy1 - s, w / 2, cy1 + s, p)
+        c.drawLine(w / 2 - s, cy2, w / 2 + s, cy2, p)
+    }
+}

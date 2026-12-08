@@ -74,10 +74,10 @@ class MainActivity : Activity() {
     private lateinit var destInfo: TextView
     private lateinit var destClear: TextView
     private lateinit var fabs: LinearLayout
+    private lateinit var fabsTop: LinearLayout
+    private lateinit var zoomPill: ZoomPillView
     private lateinit var btnMenu: RoundButton
     private lateinit var btnSearch: RoundButton
-    private lateinit var btnZoomIn: RoundButton
-    private lateinit var btnZoomOut: RoundButton
     private lateinit var btnRecenter: RoundButton
     private lateinit var btnBump: RoundButton
     private var cutLeft = 0
@@ -152,10 +152,10 @@ class MainActivity : Activity() {
         destInfo = findViewById(R.id.destInfo)
         destClear = findViewById(R.id.destClear)
         fabs = findViewById(R.id.fabs)
+        fabsTop = findViewById(R.id.fabsTop)
+        zoomPill = findViewById(R.id.zoomPill)
         btnMenu = findViewById<RoundButton>(R.id.btnMenu).apply { icon = RoundButton.Icon.MENU }
         btnSearch = findViewById<RoundButton>(R.id.btnSearch).apply { icon = RoundButton.Icon.SEARCH }
-        btnZoomIn = findViewById<RoundButton>(R.id.btnZoomIn).apply { icon = RoundButton.Icon.PLUS }
-        btnZoomOut = findViewById<RoundButton>(R.id.btnZoomOut).apply { icon = RoundButton.Icon.MINUS }
         btnRecenter = findViewById<RoundButton>(R.id.btnRecenter).apply { icon = RoundButton.Icon.RECENTER }
         btnBump = findViewById<RoundButton>(R.id.btnBump).apply { icon = RoundButton.Icon.BUMP; primary = true }
 
@@ -186,8 +186,7 @@ class MainActivity : Activity() {
 
         btnMenu.setOnClickListener { menuDialog() }
         btnSearch.setOnClickListener { searchDialog() }
-        btnZoomIn.setOnClickListener { navMap.zoomBy(1.0) }
-        btnZoomOut.setOnClickListener { navMap.zoomBy(-1.0) }
+        zoomPill.onZoom = { d -> navMap.zoomBy(d) }
         btnRecenter.setOnClickListener { navMap.recenter() }
         btnBump.setOnClickListener { markBumpManually() }
         destCard.setOnClickListener { navMap.overview() }
@@ -270,8 +269,8 @@ class MainActivity : Activity() {
         destCard.layoutParams = (destCard.layoutParams as FrameLayout.LayoutParams).apply {
             setMargins(left, 0, rightGap, dp(14f))
         }
-        fabs.layoutParams = (fabs.layoutParams as FrameLayout.LayoutParams).apply {
-            marginEnd = dp(16f) + cutRight
+        for (v in listOf<View>(fabs, fabsTop, zoomPill)) {
+            v.layoutParams = (v.layoutParams as FrameLayout.LayoutParams).apply { marginEnd = dp(16f) + cutRight }
         }
         tvNoMap.layoutParams = (tvNoMap.layoutParams as FrameLayout.LayoutParams).apply {
             marginStart = panelW + cutLeft
@@ -304,7 +303,7 @@ class MainActivity : Activity() {
         destClear.setTextColor(Pal.MUTED)
         tvNoMap.setTextColor(Pal.MUTED)
         listOf<View>(gauge, tileCoolant, tileBattery, tileFuel, tileRange, alertView,
-            btnMenu, btnSearch, btnZoomIn, btnZoomOut, btnRecenter, btnBump).forEach { it.invalidate() }
+            btnMenu, btnSearch, zoomPill, btnRecenter, btnBump).forEach { it.invalidate() }
         navMap.setNight(Pal.night)
     }
 

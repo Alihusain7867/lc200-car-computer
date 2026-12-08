@@ -121,7 +121,27 @@
             android:textSize="20sp" />
     </LinearLayout>
 
-    <!-- Floating buttons, right side -->
+    <!-- Right side, grouped like Google Maps: menu and search on top, zoom in the middle, recenter and bump at the bottom -->
+    <LinearLayout
+        android:id="@+id/fabsTop"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="16dp"
+        android:orientation="vertical">
+
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnMenu" android:layout_width="54dp" android:layout_height="54dp" android:layout_marginBottom="12dp" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnSearch" android:layout_width="54dp" android:layout_height="54dp" />
+    </LinearLayout>
+
+    <tz.lc200.carcomputer.ZoomPillView
+        android:id="@+id/zoomPill"
+        android:layout_width="54dp"
+        android:layout_height="112dp"
+        android:layout_gravity="center_vertical|end"
+        android:layout_marginEnd="16dp" />
+
     <LinearLayout
         android:id="@+id/fabs"
         android:layout_width="wrap_content"
@@ -132,11 +152,7 @@
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
-        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnMenu" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
-        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnSearch" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
-        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnZoomIn" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
-        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnZoomOut" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
-        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnRecenter" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" android:visibility="gone" />
-        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnBump" android:layout_width="70dp" android:layout_height="70dp" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnRecenter" android:layout_width="54dp" android:layout_height="54dp" android:layout_marginBottom="12dp" android:visibility="gone" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnBump" android:layout_width="72dp" android:layout_height="72dp" />
     </LinearLayout>
 </FrameLayout>
