@@ -55,30 +55,36 @@ class Updater(private val act: Activity) {
         }.start()
     }
 
-    /** Downloads the new app and hands it to Android's installer. */
+    /**
+     * Downloads the new app and opens Android's own installer screen for it.
+     * The first time, Android asks you to allow this app to install updates.
+     */
     fun install(onProgress: (String) -> Unit) {
+        if (Build.VERSION.SDK_INT >= 26 && !act.packageManager.canRequestPackageInstalls()) {
+            onProgress("Allow updates, then tap Install app update again")
+            act.startActivity(
+                Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:" + act.packageName))
+            )
+            return
+        }
         Thread {
             try {
                 act.runOnUiThread { onProgress("Downloading update…") }
                 val file = File(act.cacheDir, "update.apk")
-                open(BASE + "LC200-Car-Computer.apk").inputStream.use { inp -> file.outputStream().use { inp.copyTo(it) } }
-
-                val installer = act.packageManager.packageInstaller
-                val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-                val id = installer.createSession(params)
-                installer.openSession(id).use { session ->
-                    session.openWrite("app", 0, file.length()).use { out ->
-                        file.inputStream().use { it.copyTo(out) }
-                        session.fsync(out)
-                    }
-                    val intent = Intent(ACTION_STATUS).setPackage(act.packageName)
-                    val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                    val pending = PendingIntent.getBroadcast(act, id, intent, flags)
-                    session.commit(pending.intentSender)
+                val tmp = File(act.cacheDir, "update.apk.part")
+                open(BASE + "LC200-Car-Computer.apk").inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+                if (tmp.length() < 1_000_000) throw Exception("download incomplete")
+                if (!tmp.renameTo(file)) throw Exception("can't save the download")
+                val uri = androidx.core.content.FileProvider.getUriForFile(act, "tz.lc200.carcomputer.files", file)
+                val intent = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                act.runOnUiThread {
+                    onProgress("Tap Update on the next screen")
+                    act.startActivity(intent)
                 }
-                act.runOnUiThread { onProgress("Confirm the update on the next screen") }
             } catch (e: Exception) {
-                act.runOnUiThread { onProgress("Update failed: ${e.message}") }
+                act.runOnUiThread { onProgress("Update failed, ${e.message}") }
             }
         }.start()
     }
