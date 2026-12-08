@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,3 +30,17 @@ jobs:
         with:
           name: LC200-Car-Computer-app
           path: app/build/outputs/apk/debug/app-debug.apk
+
+      # Puts the app on the Releases page, so the phone can download it directly.
+      - name: Publish to the Releases page
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk LC200-Car-Computer.apk
+          gh release delete app-latest -y --cleanup-tag || true
+          gh release create app-latest LC200-Car-Computer.apk \
+            --target "${{ github.sha }}" \
+            --title "LC200 Car Computer (latest)" \
+            --notes "Open this page on the Galaxy S10e and tap LC200-Car-Computer.apk to install. Built from commit ${{ github.sha }}." \
+            --latest

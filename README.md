@@ -17,17 +17,14 @@ A night-friendly instrument cluster: a large speed gauge (RPM as the thin outer 
 Everything runs without internet. The app does not even ask for internet permission.
 
 ## Getting the app onto the S10e
-1. Open the **Actions** tab of this repository. "Build app" runs on every change and takes about 5 minutes.
-2. When it shows a green tick, open the run and download **LC200-Car-Computer-app** at the bottom.
-3. Copy the zip to the S10e, open it in **My Files**, and tap `app-debug.apk` to install. Allow "install unknown apps" for My Files when asked.
+1. On the S10e, open **github.com/Alihusain7867/lc200-car-computer/releases** in the browser.
+2. Under **LC200 Car Computer (latest)**, tap **LC200-Car-Computer.apk** to download it, then open it to install. Allow "install unknown apps" for the browser when asked.
+3. Every change to the code builds a new version there automatically (about 3 minutes). Installing it over the old one keeps your saved bumps and settings.
 
 ## Getting the offline map and bump data
-
-1. In **Actions**, choose **Make map data → Run workflow**. Wait for both parts to finish.
-2. Download **tanzania-map** and **places-csv**. Unzip them and copy `tanzania.map` and `places.csv` to the S10e (e.g. the Download folder).
+1. In the **Actions** tab, choose **Make map data → Run workflow** (only needed once, or when you want fresher maps).
+2. When it finishes, the Releases page has **Map data for Tanzania** with `tanzania.map` and `places.csv`. Download both on the S10e.
 3. In the app, tap **Setup → Load offline map** and choose `tanzania.map`, then **Setup → Load speed bumps, schools and towns** and choose `places.csv`.
-
-You only need to do this once, and again whenever you want fresher map data.
 
 ## First drive
 1. Plug the iCar into the OBD port (under the dashboard, driver's side), ignition on.

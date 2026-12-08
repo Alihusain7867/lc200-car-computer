@@ -1,9 +1,13 @@
 name: Make map data
 
 # Run this by hand (Actions tab -> Make map data -> Run workflow).
-# It prepares the two files the app needs for offline use in Tanzania.
+# It prepares the two files the app needs for offline use in Tanzania
+# and puts them on the Releases page under "Map data".
 on:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   places:
@@ -24,8 +28,7 @@ jobs:
           osmium export filtered.osm.pbf -f geojsonseq -o filtered.geojsonseq
           python3 tools/osm_to_places.py filtered.geojsonseq places.csv
 
-      - name: Save places.csv for download
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: places-csv
           path: places.csv
@@ -37,9 +40,31 @@ jobs:
       - name: Download the Tanzania map
         run: curl -fL --retry 3 -o tanzania.map https://download.mapsforge.org/maps/v5/africa/tanzania.map
 
-      - name: Save tanzania.map for download
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: tanzania-map
           path: tanzania.map
           compression-level: 0
+
+  publish:
+    name: Put both files on the Releases page
+    needs: [places, map]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Publish
+        run: |
+          ls -la files
+          gh release delete map-data -y --cleanup-tag || true
+          gh release create map-data files/tanzania.map files/places.csv \
+            --target "${{ github.sha }}" \
+            --title "Map data for Tanzania" \
+            --notes "Download both files on the Galaxy S10e, then in the app tap Setup and load each one. Made on $(date -u +%Y-%m-%d) from OpenStreetMap data (© OpenStreetMap contributors, ODbL)." \
+            --latest=false
