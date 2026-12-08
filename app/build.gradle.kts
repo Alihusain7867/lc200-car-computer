@@ -47,7 +47,7 @@ android {
 
 dependencies {
     // Free, open-source map engine (draws the offline 3D driving map)
-    implementation("org.maplibre.gl:android-sdk:11.7.0")
+    implementation("org.maplibre.gl:android-sdk-opengl:13.5.3")
     // Lets the app hand a downloaded update to Android's installer
     implementation("androidx.core:core:1.12.0")
 }
