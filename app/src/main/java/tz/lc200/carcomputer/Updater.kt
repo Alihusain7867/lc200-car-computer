@@ -70,12 +70,7 @@ class Updater(private val act: Activity) {
         Thread {
             try {
                 act.runOnUiThread { onProgress("Downloading update…") }
-                val file = File(act.cacheDir, "update.apk")
-                val tmp = File(act.cacheDir, "update.apk.part")
-                open(BASE + "LC200-Car-Computer.apk").inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-                if (tmp.length() < 1_000_000) throw Exception("download incomplete")
-                if (!tmp.renameTo(file)) throw Exception("can't save the download")
-                val uri = androidx.core.content.FileProvider.getUriForFile(act, "tz.lc200.carcomputer.files", file)
+                val uri = if (Build.VERSION.SDK_INT >= 29) downloadToDownloads() else downloadToCache()
                 val intent = Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, "application/vnd.android.package-archive")
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -87,5 +82,44 @@ class Updater(private val act: Activity) {
                 act.runOnUiThread { onProgress("Update failed, ${e.message}") }
             }
         }.start()
+    }
+
+    /**
+     * Saves the update into the phone's Downloads folder. Android's installer then reads it from there,
+     * so it keeps working when it closes this app to replace it (reading it through this app made it hang).
+     */
+    @android.annotation.TargetApi(29)
+    private fun downloadToDownloads(): android.net.Uri {
+        val resolver = act.contentResolver
+        val col = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+        // Remove older update files this app saved, so Downloads doesn't fill up.
+        try {
+            resolver.delete(col, "${android.provider.MediaStore.Downloads.DISPLAY_NAME} LIKE ?", arrayOf("LC200-update-%"))
+        } catch (_: Exception) {}
+        val values = android.content.ContentValues().apply {
+            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, "LC200-update-${available}.apk")
+            put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
+            put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(col, values) ?: throw Exception("can't save to Downloads")
+        var bytes = 0L
+        resolver.openOutputStream(uri)?.use { out ->
+            open(BASE + "LC200-Car-Computer.apk").inputStream.use { inp -> bytes = inp.copyTo(out) }
+        } ?: throw Exception("can't write to Downloads")
+        if (bytes < 1_000_000) {
+            resolver.delete(uri, null, null)
+            throw Exception("download incomplete")
+        }
+        values.clear()
+        values.put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+        return uri
+    }
+
+    /** Older Android versions: keep the file inside the app. */
+    private fun downloadToCache(): android.net.Uri {
+        val file = File(act.cacheDir, "update.apk")
+        open(BASE + "LC200-Car-Computer.apk").inputStream.use { inp -> file.outputStream().use { inp.copyTo(it) } }
+        return androidx.core.content.FileProvider.getUriForFile(act, "tz.lc200.carcomputer.files", file)
     }
 }
