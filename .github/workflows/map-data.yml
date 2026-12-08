@@ -1,7 +1,7 @@
 name: Make map data
 
 # Run this by hand (Actions tab -> Make map data -> Run workflow).
-# It prepares the two files the app needs for offline use in Tanzania
+# It makes the two files the app needs for offline use in Tanzania
 # and puts them on the Releases page under "Map data".
 on:
   workflow_dispatch:
@@ -11,39 +11,41 @@ permissions:
 
 jobs:
   places:
-    name: Speed bumps, schools and towns
+    name: Bumps, towns, petrol stations, mosques, schools
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - name: Install osmium
         run: sudo apt-get update && sudo apt-get install -y osmium-tool
-
       - name: Download Tanzania OpenStreetMap data
         run: curl -fL --retry 3 -o tz.osm.pbf https://download.geofabrik.de/africa/tanzania-latest.osm.pbf
-
-      - name: Pick out speed bumps, schools, towns and villages
+      - name: Pick out the places
         run: |
-          osmium tags-filter tz.osm.pbf nwr/traffic_calming nwr/amenity=school n/place=city,town,village -o filtered.osm.pbf
+          osmium tags-filter tz.osm.pbf nwr/traffic_calming nwr/amenity=school,fuel,place_of_worship n/place=city,town,village -o filtered.osm.pbf
           osmium export filtered.osm.pbf -f geojsonseq -o filtered.geojsonseq
           python3 tools/osm_to_places.py filtered.geojsonseq places.csv
-
       - uses: actions/upload-artifact@v4
         with:
           name: places-csv
           path: places.csv
 
   map:
-    name: Offline map of Tanzania
+    name: 3D driving map of Tanzania
     runs-on: ubuntu-latest
     steps:
-      - name: Download the Tanzania map
-        run: curl -fL --retry 3 -o tanzania.map https://download.mapsforge.org/maps/v5/africa/tanzania.map
-
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build the map with Planetiler (OpenStreetMap data)
+        run: |
+          curl -fL --retry 3 -o planetiler.jar https://github.com/onthegomap/planetiler/releases/latest/download/planetiler.jar
+          java -Xmx10g -jar planetiler.jar --download --area=tanzania --output=tanzania.pmtiles --force
+          ls -la tanzania.pmtiles
       - uses: actions/upload-artifact@v4
         with:
-          name: tanzania-map
-          path: tanzania.map
+          name: tanzania-pmtiles
+          path: tanzania.pmtiles
           compression-level: 0
 
   publish:
@@ -58,13 +60,12 @@ jobs:
         with:
           path: files
           merge-multiple: true
-
       - name: Publish
         run: |
           ls -la files
           gh release delete map-data -y --cleanup-tag || true
-          gh release create map-data files/tanzania.map files/places.csv \
+          gh release create map-data files/tanzania.pmtiles files/places.csv \
             --target "${{ github.sha }}" \
             --title "Map data for Tanzania" \
-            --notes "Download both files on the Galaxy S10e, then in the app tap Setup and load each one. Made on $(date -u +%Y-%m-%d) from OpenStreetMap data (© OpenStreetMap contributors, ODbL)." \
+            --notes "Download both files on the Galaxy S10e, then in the app open the menu, tap Setup, and load each one. Made on $(date -u +%Y-%m-%d) from OpenStreetMap data (© OpenStreetMap contributors, ODbL)." \
             --latest=false

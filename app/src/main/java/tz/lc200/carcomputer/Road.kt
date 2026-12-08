@@ -47,8 +47,14 @@ object Geo {
     }
 
     /** True if the point is ahead of us (within 25° of our heading). */
-    fun isAhead(lat: Double, lon: Double, heading: Double, pLat: Double, pLon: Double): Boolean =
-        angleDiff(bearing(lat, lon, pLat, pLon), heading) <= 25
+    fun isAhead(lat: Double, lon: Double, heading: Double, pLat: Double, pLon: Double, maxAngle: Double = 25.0): Boolean =
+        angleDiff(bearing(lat, lon, pLat, pLon), heading) <= maxAngle
+
+    /** Compass direction in words, e.g. "north-west". */
+    fun compass(deg: Double): String {
+        val names = listOf("north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west")
+        return names[(((deg % 360) + 360 + 22.5) / 45).toInt() % 8]
+    }
 }
 
 /** Feels sharp up-and-down jolts with the phone's accelerometer. */
@@ -143,7 +149,7 @@ class BumpStore(private val file: File) {
     }
 }
 
-data class Place(val type: String, val lat: Double, val lon: Double) {
+data class Place(val type: String, val lat: Double, val lon: Double, val name: String = "") {
     fun key() = String.format(Locale.US, "%.5f,%.5f", lat, lon)
 }
 
@@ -160,13 +166,13 @@ class PlaceStore(private val file: File) {
             if (p.size < 3) return@mapNotNull null
             val lat = p[1].toDoubleOrNull()
             val lon = p[2].toDoubleOrNull()
-            if (lat == null || lon == null) null else Place(p[0].trim(), lat, lon)
+            if (lat == null || lon == null) null else Place(p[0].trim(), lat, lon, if (p.size > 3) p.subList(3, p.size).joinToString(" ").trim() else "")
         }
     }
 
     fun count(type: String) = places.count { it.type == type }
 
-    fun nearestAhead(type: String, lat: Double, lon: Double, heading: Double, maxDist: Double): Pair<Place, Double>? {
+    fun nearestAhead(type: String, lat: Double, lon: Double, heading: Double, maxDist: Double, maxAngle: Double = 25.0): Pair<Place, Double>? {
         val box = maxDist / 100_000.0
         var best: Pair<Place, Double>? = null
         for (p in places) {
@@ -174,10 +180,26 @@ class PlaceStore(private val file: File) {
             if (abs(p.lat - lat) > box || abs(p.lon - lon) > box) continue
             val d = Geo.dist(lat, lon, p.lat, p.lon)
             if (d > maxDist || d < 15) continue
-            if (!Geo.isAhead(lat, lon, heading, p.lat, p.lon)) continue
+            if (!Geo.isAhead(lat, lon, heading, p.lat, p.lon, maxAngle)) continue
             if (best == null || d < best.second) best = Pair(p, d)
         }
         return best
+    }
+
+    /** Named places matching [query], best matches first (name starts with it, bigger places, nearer). */
+    fun search(query: String, lat: Double?, lon: Double?, limit: Int = 40): List<Place> {
+        val q = query.trim().lowercase()
+        if (q.length < 2) return emptyList()
+        val rank = mapOf("town" to 0, "village" to 1, "fuel" to 2, "mosque" to 3, "school" to 4)
+        return places.asSequence()
+            .filter { it.name.isNotEmpty() && it.type in rank && it.name.lowercase().contains(q) }
+            .sortedWith(compareBy<Place>(
+                { if (it.name.lowercase().startsWith(q)) 0 else 1 },
+                { rank[it.type] ?: 9 },
+                { if (lat != null && lon != null) Geo.dist(lat, lon, it.lat, it.lon) else 0.0 },
+            ))
+            .take(limit)
+            .toList()
     }
 
     fun inTown(lat: Double, lon: Double): Boolean = places.any {
@@ -232,16 +254,22 @@ class FuelTracker(private val prefs: SharedPreferences) {
 }
 
 /** Spoken and on-screen warnings, each with a cool-down so they don't repeat. */
-class AlertEngine(private val speak: (String, Boolean) -> Unit) {
+/** Levels: 0 = information (blue), 1 = caution (ochre), 2 = urgent (red). */
+class AlertEngine(private val speak: (String, Int) -> Unit) {
     private val last = HashMap<String, Long>()
     private var trimBadSince = 0L
 
-    fun fire(key: String, text: String, cooldownMs: Long, urgent: Boolean = false): Boolean {
+    fun fire(key: String, text: String, cooldownMs: Long, urgent: Boolean = false): Boolean =
+        fireLevel(key, text, cooldownMs, if (urgent) 2 else 1)
+
+    fun fireInfo(key: String, text: String, cooldownMs: Long): Boolean = fireLevel(key, text, cooldownMs, 0)
+
+    private fun fireLevel(key: String, text: String, cooldownMs: Long, level: Int): Boolean {
         val now = System.currentTimeMillis()
         val t = last[key]
         if (t != null && now - t < cooldownMs) return false
         last[key] = now
-        speak(text, urgent)
+        speak(text, level)
         return true
     }
 

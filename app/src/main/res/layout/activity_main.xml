@@ -1,90 +1,142 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Left half: the speed gauge, full height. Right: map over 2x2 tiles, alerts across both. Far right: button rail. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Map-first: the 3D map fills the screen; the panel, alerts, destination card and buttons float on top. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:background="#0E1A24"
-    android:orientation="horizontal"
-    android:padding="6dp">
-
-    <tz.lc200.carcomputer.GaugeView
-        android:id="@+id/gauge"
-        android:layout_width="0dp"
-        android:layout_height="match_parent"
-        android:layout_weight="1" />
+    android:layout_height="match_parent">
 
     <FrameLayout
-        android:layout_width="0dp"
+        android:id="@+id/mapContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <TextView
+        android:id="@+id/noMap"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:fontFamily="sans-serif-condensed"
+        android:gravity="center"
+        android:padding="16dp"
+        android:text="No map yet.\nOpen the menu, then Setup, and load tanzania.pmtiles"
+        android:textSize="18sp" />
+
+    <!-- Side panel: speed gauge and four tiles. Width is set in code (about a third of the screen). -->
+    <LinearLayout
+        android:id="@+id/panel"
+        android:layout_width="360dp"
         android:layout_height="match_parent"
-        android:layout_marginStart="6dp"
-        android:layout_weight="1.05">
+        android:layout_gravity="start"
+        android:clickable="true"
+        android:elevation="8dp"
+        android:focusable="true"
+        android:orientation="vertical"
+        android:paddingStart="14dp"
+        android:paddingTop="4dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="10dp">
+
+        <tz.lc200.carcomputer.GaugeView
+            android:id="@+id/gauge"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="vertical">
+            android:layout_height="68dp"
+            android:layout_marginBottom="8dp"
+            android:orientation="horizontal">
 
-            <FrameLayout
-                android:id="@+id/mapHolder"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1">
-
-                <TextView
-                    android:id="@+id/noMap"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_gravity="center"
-                    android:fontFamily="sans-serif-condensed"
-                    android:gravity="center"
-                    android:padding="16dp"
-                    android:text="No map yet.\nTap Setup and load tanzania.map"
-                    android:textColor="#7F97AD"
-                    android:textSize="16sp" />
-
-                <View
-                    android:id="@+id/mapDim"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:background="#66000000"
-                    android:clickable="false"
-                    android:focusable="false"
-                    android:visibility="gone" />
-            </FrameLayout>
-
-            <!-- One slim row of four tiles, so the map gets most of the space -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="64dp"
-                android:layout_marginTop="6dp"
-                android:orientation="horizontal">
-
-                <tz.lc200.carcomputer.TileView android:id="@+id/tileCoolant" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginEnd="6dp" android:layout_weight="1" />
-                <tz.lc200.carcomputer.TileView android:id="@+id/tileBattery" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginEnd="6dp" android:layout_weight="1" />
-                <tz.lc200.carcomputer.TileView android:id="@+id/tileFuel" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginEnd="6dp" android:layout_weight="1" />
-                <tz.lc200.carcomputer.TileView android:id="@+id/tileRange" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
-            </LinearLayout>
+            <tz.lc200.carcomputer.TileView android:id="@+id/tileCoolant" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginEnd="8dp" android:layout_weight="1" />
+            <tz.lc200.carcomputer.TileView android:id="@+id/tileBattery" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
         </LinearLayout>
 
-        <tz.lc200.carcomputer.AlertBannerView
-            android:id="@+id/alert"
+        <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_gravity="top"
-            android:visibility="gone" />
-    </FrameLayout>
+            android:layout_height="68dp"
+            android:orientation="horizontal">
 
-    <!-- Slim button rail -->
+            <tz.lc200.carcomputer.TileView android:id="@+id/tileFuel" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginEnd="8dp" android:layout_weight="1" />
+            <tz.lc200.carcomputer.TileView android:id="@+id/tileRange" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <tz.lc200.carcomputer.AlertBannerView
+        android:id="@+id/alert"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:elevation="10dp"
+        android:visibility="gone" />
+
+    <!-- Destination card, bottom of the map -->
     <LinearLayout
-        android:layout_width="58dp"
-        android:layout_height="match_parent"
-        android:layout_marginStart="6dp"
+        android:id="@+id/destCard"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|start"
+        android:clickable="true"
+        android:elevation="8dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="18dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="8dp"
+        android:paddingBottom="10dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/destName"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-condensed"
+                android:maxWidth="320dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:textSize="22sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/destInfo"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-condensed"
+                android:textSize="16sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/destClear"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_marginStart="10dp"
+            android:gravity="center"
+            android:text="✕"
+            android:textSize="20sp" />
+    </LinearLayout>
+
+    <!-- Floating buttons, right side -->
+    <LinearLayout
+        android:id="@+id/fabs"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="14dp"
+        android:gravity="center_horizontal"
         android:orientation="vertical">
 
-        <Button android:id="@+id/btnObd" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginBottom="6dp" android:text="OBD" android:textSize="12sp" />
-        <Button android:id="@+id/btnFull" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginBottom="6dp" android:text="Fuel" android:textSize="12sp" />
-        <Button android:id="@+id/btnBump" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginBottom="6dp" android:text="Bump" android:textSize="12sp" />
-        <Button android:id="@+id/btnCodes" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:layout_marginBottom="6dp" android:text="Codes" android:textSize="12sp" />
-        <Button android:id="@+id/btnSetup" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:text="Setup" android:textSize="12sp" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnMenu" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnSearch" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnZoomIn" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnZoomOut" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnRecenter" android:layout_width="50dp" android:layout_height="50dp" android:layout_marginBottom="10dp" android:visibility="gone" />
+        <tz.lc200.carcomputer.RoundButton android:id="@+id/btnBump" android:layout_width="70dp" android:layout_height="70dp" />
     </LinearLayout>
-</LinearLayout>
+</FrameLayout>

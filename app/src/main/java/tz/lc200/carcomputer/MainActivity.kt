@@ -8,11 +8,13 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.hardware.Sensor
 import android.hardware.SensorManager
@@ -25,25 +27,22 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.speech.tts.TextToSpeech
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.ArrayAdapter
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.TextView
-import org.mapsforge.core.graphics.Paint
-import org.mapsforge.core.graphics.Style
-import org.mapsforge.core.model.LatLong
-import org.mapsforge.map.android.graphics.AndroidGraphicFactory
-import org.mapsforge.map.android.util.AndroidUtil
-import org.mapsforge.map.android.view.MapView
-import org.mapsforge.map.layer.overlay.Circle
-import org.mapsforge.map.layer.renderer.TileRendererLayer
-import org.mapsforge.map.reader.MapFile
-import org.mapsforge.map.rendertheme.XmlRenderTheme
+import org.maplibre.android.MapLibre
+import org.maplibre.android.maps.MapView
 import java.io.File
+import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -54,77 +53,129 @@ class MainActivity : Activity() {
         private const val REQ_PERMS = 1
         private const val REQ_MAP = 11
         private const val REQ_PLACES = 12
+        private const val UPDATE_CHECK_MS = 6 * 3600_000L
     }
 
     private val ui = Handler(Looper.getMainLooper())
     private lateinit var prefs: SharedPreferences
 
+    // Screen parts
+    private lateinit var root: FrameLayout
+    private lateinit var panel: LinearLayout
     private lateinit var gauge: GaugeView
     private lateinit var tileCoolant: TileView
     private lateinit var tileBattery: TileView
     private lateinit var tileFuel: TileView
     private lateinit var tileRange: TileView
     private lateinit var alertView: AlertBannerView
-    private lateinit var mapDim: View
     private lateinit var tvNoMap: TextView
-    private lateinit var mapHolder: FrameLayout
+    private lateinit var destCard: LinearLayout
+    private lateinit var destName: TextView
+    private lateinit var destInfo: TextView
+    private lateinit var destClear: TextView
+    private lateinit var fabs: LinearLayout
+    private lateinit var btnMenu: RoundButton
+    private lateinit var btnSearch: RoundButton
+    private lateinit var btnZoomIn: RoundButton
+    private lateinit var btnZoomOut: RoundButton
+    private lateinit var btnRecenter: RoundButton
+    private lateinit var btnBump: RoundButton
+    private var cutLeft = 0
+    private var cutRight = 0
 
-    private var mapView: MapView? = null
-    private var posCircle: Circle? = null
-    private val markerLayers = ArrayList<Circle>()
+    // Map
+    private lateinit var mapView: MapView
+    private lateinit var navMap: NavMap
     private var lastMarkerCenter: Location? = null
 
+    // Voice
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
+    // Data
     private lateinit var bumps: BumpStore
     private lateinit var places: PlaceStore
     private lateinit var fuel: FuelTracker
     private lateinit var alerts: AlertEngine
     private var trip: TripLog? = null
+    private lateinit var updater: Updater
+    private var lastUpdateCheck = 0L
 
+    // Car and position
     private var obd: ObdSession? = null
     @Volatile private var obdData = ObdData()
-
     private var lastLoc: Location? = null
     private var heading: Double? = null
     private var gpsSpeedKmh = 0.0
     private var gpsStarted = false
     private var autoConnectTried = false
 
+    // Destination
+    private var destLat: Double? = null
+    private var destLon: Double? = null
+    private var destLabel = ""
+
     private var sensorManager: SensorManager? = null
     private val detector = BumpDetector { severity -> ui.post { onBumpHit(severity) } }
+
+    private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
+    private fun mapFile() = File(filesDir, "tanzania.pmtiles")
 
     // ---------- Lifecycle ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AndroidGraphicFactory.createInstance(application)
+        MapLibre.getInstance(this)
+        if (Build.VERSION.SDK_INT >= 28) {
+            // Draw into the camera-hole strip too, so the edge of the screen isn't left empty.
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(R.layout.activity_main)
         goFullScreen()
         prefs = getSharedPreferences("lc200", Context.MODE_PRIVATE)
+        Pal.setNight(isNightNow())
 
+        root = findViewById(R.id.root)
+        panel = findViewById(R.id.panel)
         gauge = findViewById(R.id.gauge)
         tileCoolant = findViewById<TileView>(R.id.tileCoolant).apply { label = "Coolant" }
         tileBattery = findViewById<TileView>(R.id.tileBattery).apply { label = "Battery" }
         tileFuel = findViewById<TileView>(R.id.tileFuel).apply { label = "Fuel now" }
         tileRange = findViewById<TileView>(R.id.tileRange).apply { label = "Range" }
         alertView = findViewById(R.id.alert)
-        mapDim = findViewById(R.id.mapDim)
         tvNoMap = findViewById(R.id.noMap)
-        mapHolder = findViewById(R.id.mapHolder)
-        mapHolder.background = GradientDrawable().apply {
-            setColor(Pal.PANEL)
-            cornerRadius = 12 * resources.displayMetrics.density
-        }
-        mapHolder.clipToOutline = true
+        destCard = findViewById(R.id.destCard)
+        destName = findViewById(R.id.destName)
+        destInfo = findViewById(R.id.destInfo)
+        destClear = findViewById(R.id.destClear)
+        fabs = findViewById(R.id.fabs)
+        btnMenu = findViewById<RoundButton>(R.id.btnMenu).apply { icon = RoundButton.Icon.MENU }
+        btnSearch = findViewById<RoundButton>(R.id.btnSearch).apply { icon = RoundButton.Icon.SEARCH }
+        btnZoomIn = findViewById<RoundButton>(R.id.btnZoomIn).apply { icon = RoundButton.Icon.PLUS }
+        btnZoomOut = findViewById<RoundButton>(R.id.btnZoomOut).apply { icon = RoundButton.Icon.MINUS }
+        btnRecenter = findViewById<RoundButton>(R.id.btnRecenter).apply { icon = RoundButton.Icon.RECENTER }
+        btnBump = findViewById<RoundButton>(R.id.btnBump).apply { icon = RoundButton.Icon.BUMP; primary = true }
+
+        // Map
+        mapView = MapView(this)
+        mapView.onCreate(savedInstanceState)
+        findViewById<FrameLayout>(R.id.mapContainer).addView(
+            mapView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        navMap = NavMap(mapView)
+        navMap.onFollowChanged = { following -> btnRecenter.visibility = if (following) View.GONE else View.VISIBLE }
+        navMap.start(mapFile().takeIf { it.exists() }, Pal.night)
+        tvNoMap.visibility = if (mapFile().exists()) View.GONE else View.VISIBLE
 
         bumps = BumpStore(File(filesDir, "bumps.csv"))
         places = PlaceStore(File(filesDir, "places.csv"))
         fuel = FuelTracker(prefs)
-        alerts = AlertEngine { text, urgent -> say(text, urgent) }
+        alerts = AlertEngine { text, level -> say(text, level) }
         trip = try { TripLog(File(getExternalFilesDir(null) ?: filesDir, "trips")) } catch (_: Exception) { null }
+        updater = Updater(this)
 
         tts = TextToSpeech(this) { status ->
             if (status == TextToSpeech.SUCCESS) {
@@ -133,39 +184,60 @@ class MainActivity : Activity() {
             }
         }
 
-        val buttons = mapOf(
-            R.id.btnObd to { pickObdDevice() },
-            R.id.btnFull to { fullTankDialog() },
-            R.id.btnBump to { markBumpManually() },
-            R.id.btnCodes to { showCodes() },
-            R.id.btnSetup to { setupDialog() },
-        )
-        for ((id, action) in buttons) {
-            findViewById<Button>(id).apply {
-                stylePill(this)
-                setOnClickListener { action() }
-            }
-        }
+        btnMenu.setOnClickListener { menuDialog() }
+        btnSearch.setOnClickListener { searchDialog() }
+        btnZoomIn.setOnClickListener { navMap.zoomBy(1.0) }
+        btnZoomOut.setOnClickListener { navMap.zoomBy(-1.0) }
+        btnRecenter.setOnClickListener { navMap.recenter() }
+        btnBump.setOnClickListener { markBumpManually() }
+        destCard.setOnClickListener { navMap.overview() }
+        destClear.setOnClickListener { setDestination(null, null, "") }
 
-        initMap()
+        root.setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= 28) {
+                val c = insets.displayCutout
+                cutLeft = c?.safeInsetLeft ?: 0
+                cutRight = c?.safeInsetRight ?: 0
+            }
+            positionChrome()
+            insets
+        }
+        root.post { positionChrome() }
+        applyTheme()
+
+        // Restore a saved destination
+        val dLat = prefs.getFloat("destLat", Float.NaN)
+        val dLon = prefs.getFloat("destLon", Float.NaN)
+        if (!dLat.isNaN() && !dLon.isNaN()) setDestination(dLat.toDouble(), dLon.toDouble(), prefs.getString("destName", "") ?: "", false)
+
+        val filter = IntentFilter(Updater.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(installReceiver, filter, Context.RECEIVER_EXPORTED)
+        else registerReceiver(installReceiver, filter)
+
         askPermissions()
         ui.post(tick)
     }
 
+    override fun onStart() { super.onStart(); mapView.onStart() }
+    override fun onResume() { super.onResume(); mapView.onResume(); goFullScreen() }
+    override fun onPause() { mapView.onPause(); super.onPause() }
+    override fun onStop() { mapView.onStop(); super.onStop() }
+    override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
+    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); mapView.onSaveInstanceState(outState) }
+
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
+        try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         obd?.stop()
         sensorManager?.unregisterListener(detector)
         if (gpsStarted) getSystemService(LocationManager::class.java)?.removeUpdates(gpsListener)
         trip?.close()
         fuel.save()
         tts?.shutdown()
-        mapView?.destroyAll()
-        AndroidGraphicFactory.clearResourceMemoryCache()
+        mapView.onDestroy()
         super.onDestroy()
     }
 
-    /** Hide the status and navigation bars so the gauge gets the whole screen height. */
     @Suppress("DEPRECATION")
     private fun goFullScreen() {
         window.decorView.systemUiVisibility = (View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
@@ -179,6 +251,61 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) goFullScreen()
+    }
+
+    // ---------- Layout and theme ----------
+
+    /** Size the side panel (about a third of the screen) and keep everything clear of the camera hole. */
+    private fun positionChrome() {
+        val w = if (root.width > 0) root.width else resources.displayMetrics.widthPixels
+        val panelW = (w * 0.36).toInt()
+        panel.layoutParams = (panel.layoutParams as FrameLayout.LayoutParams).apply { width = panelW + cutLeft }
+        panel.setPadding(dp(14f) + cutLeft, dp(4f), dp(12f), dp(10f))
+
+        val left = panelW + cutLeft + dp(14f)
+        val rightGap = dp(82f) + cutRight
+        alertView.layoutParams = (alertView.layoutParams as FrameLayout.LayoutParams).apply {
+            setMargins(left, dp(12f), rightGap, 0)
+        }
+        destCard.layoutParams = (destCard.layoutParams as FrameLayout.LayoutParams).apply {
+            setMargins(left, 0, rightGap, dp(14f))
+        }
+        fabs.layoutParams = (fabs.layoutParams as FrameLayout.LayoutParams).apply {
+            marginEnd = dp(16f) + cutRight
+        }
+        tvNoMap.layoutParams = (tvNoMap.layoutParams as FrameLayout.LayoutParams).apply {
+            marginStart = panelW + cutLeft
+        }
+        navMap.leftInset = panelW + cutLeft
+        navMap.setAttributionMargins(left, dp(6f), rightGap)
+        root.requestLayout()
+    }
+
+    private fun isNightNow(): Boolean {
+        // Tanzania is near the equator: sunrise about 6:30, sunset about 18:45 all year.
+        val c = Calendar.getInstance()
+        val minutes = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        return minutes < 6 * 60 + 30 || minutes >= 18 * 60 + 45
+    }
+
+    private fun applyTheme() {
+        root.setBackgroundColor(Pal.BG)
+        val r = dp(30f).toFloat()
+        panel.background = GradientDrawable().apply {
+            setColor(Pal.PANEL)
+            cornerRadii = floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+        }
+        destCard.background = GradientDrawable().apply {
+            setColor(Pal.PANEL)
+            cornerRadius = dp(18f).toFloat()
+        }
+        destName.setTextColor(Pal.STRONG)
+        destInfo.setTextColor(Pal.MUTED)
+        destClear.setTextColor(Pal.MUTED)
+        tvNoMap.setTextColor(Pal.MUTED)
+        listOf<View>(gauge, tileCoolant, tileBattery, tileFuel, tileRange, alertView,
+            btnMenu, btnSearch, btnZoomIn, btnZoomOut, btnRecenter, btnBump).forEach { it.invalidate() }
+        navMap.setNight(Pal.night)
     }
 
     // ---------- Permissions ----------
@@ -222,7 +349,26 @@ class MainActivity : Activity() {
         }
     }
 
+    private var lastThemeCheck = 0L
+
     private fun onTick() {
+        val now = System.currentTimeMillis()
+        if (now - lastThemeCheck > 60_000) {
+            lastThemeCheck = now
+            val night = isNightNow()
+            if (night != Pal.night) {
+                Pal.setNight(night)
+                applyTheme()
+            }
+        }
+        if (now - lastUpdateCheck > UPDATE_CHECK_MS) {
+            lastUpdateCheck = now
+            updater.check { v ->
+                btnMenu.badge = true
+                say("App update ready. Open the menu to install version $v", 0)
+            }
+        }
+
         val d = obdData
         val speedKmh = d.speed?.toDouble() ?: gpsSpeedKmh
         val gpsOk = lastLoc != null
@@ -233,7 +379,6 @@ class MainActivity : Activity() {
         }
         gauge.update(speedKmh.toFloat(), d.rpm, obdText + (if (gpsOk) "   GPS locked" else "   GPS searching"), d.connected && gpsOk)
 
-        // Coolant: green normal, ochre warm, red hot
         val cool = d.coolant
         tileCoolant.set(
             cool?.toString() ?: "--", "°C",
@@ -241,7 +386,6 @@ class MainActivity : Activity() {
             cool?.let { ((it - 60) / 55f) },
         )
 
-        // Battery: charging when the engine runs at 13.2–15 V
         val v = d.volts
         val running = (d.rpm ?: 0) > 500
         val batState = when {
@@ -257,10 +401,9 @@ class MainActivity : Activity() {
             batState,
         )
 
-        // Fuel now (with fault-code count, if any)
         val lph = d.maf?.let { FuelTracker.mafToLph(it) }
         if (d.connected) fuel.update(lph, speedKmh, 1.0)
-        val now = fuel.nowText(lph, speedKmh).split(" ")
+        val nowFuel = fuel.nowText(lph, speedKmh).split(" ")
         val trim = d.totalTrim()
         val fuelState = when {
             d.codes.isNotEmpty() -> Pal.URGENT
@@ -268,9 +411,8 @@ class MainActivity : Activity() {
             lph != null -> Pal.OK
             else -> Pal.MUTED
         }
-        tileFuel.set(now[0], (now.getOrNull(1) ?: "") + (if (d.codes.isNotEmpty()) "  ${d.codes.size} fault" else ""), fuelState)
+        tileFuel.set(nowFuel[0], (nowFuel.getOrNull(1) ?: "") + (if (d.codes.isNotEmpty()) "  ${d.codes.size} fault" else ""), fuelState)
 
-        // Range left since the last Full tank
         val range = fuel.rangeKm()
         tileRange.set(
             range.roundToInt().toString(), "km",
@@ -284,7 +426,6 @@ class MainActivity : Activity() {
 
     // ---------- Alerts ----------
 
-    /** Split a spoken sentence into a short title and a detail line for the road-sign banner. */
     private fun splitAlert(text: String): Pair<String, String> {
         val i = listOf(". ", ", ").map { text.indexOf(it) }.filter { it > 0 }.minOrNull()
         return if (i == null) Pair(text, "") else Pair(text.substring(0, i), text.substring(i + 2))
@@ -296,7 +437,7 @@ class MainActivity : Activity() {
             t.contains("rough") -> AlertBannerView.Icon.ROUGH
             t.contains("bump") -> AlertBannerView.Icon.BUMP
             t.contains("temperature") -> AlertBannerView.Icon.TEMP
-            t.contains("town") -> AlertBannerView.Icon.TOWN
+            t.contains("town") || t.contains("ahead") && !t.contains("school") -> AlertBannerView.Icon.TOWN
             t.contains("school") -> AlertBannerView.Icon.SCHOOL
             t.contains("battery") || t.contains("charging") || t.contains("voltage") -> AlertBannerView.Icon.BATTERY
             t.contains("engine") || t.contains("fault") -> AlertBannerView.Icon.ENGINE
@@ -309,11 +450,14 @@ class MainActivity : Activity() {
         alertView.show(title, sub, Pal.INFO, AlertBannerView.Icon.INFO, 3500)
     }
 
-    private fun say(text: String, urgent: Boolean) {
+    /** level: 0 information, 1 caution, 2 urgent. Shown as a road-sign banner and spoken. */
+    private fun say(text: String, level: Int) {
         val (title, sub) = splitAlert(text)
-        alertView.show(title, sub, if (urgent) Pal.URGENT else Pal.CAUTION, iconFor(text))
+        val color = when (level) { 2 -> Pal.URGENT; 1 -> Pal.CAUTION; else -> Pal.INFO }
+        val icon = if (level == 0 && !text.lowercase().contains("ahead")) AlertBannerView.Icon.INFO else iconFor(text)
+        alertView.show(title, sub, color, icon)
         if (ttsReady) {
-            tts?.speak(text, if (urgent) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, text.hashCode().toString())
+            tts?.speak(text, if (level == 2) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, text.hashCode().toString())
         }
     }
 
@@ -341,11 +485,22 @@ class MainActivity : Activity() {
         lastLoc = loc
         gpsSpeedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0
         if (loc.hasBearing() && loc.speed > 2) heading = loc.bearing.toDouble()
-        updateMapPosition(loc)
-        checkAhead(loc, obdData.speed?.toDouble() ?: gpsSpeedKmh)
+        val speed = obdData.speed?.toDouble() ?: gpsSpeedKmh
+        navMap.update(loc.latitude, loc.longitude, heading, speed)
+        refreshMarkers(false)
+        checkAhead(loc, speed)
+        updateDestination(loc)
     }
 
     private fun round50(d: Double) = ((d / 50).roundToInt() * 50).coerceAtLeast(50)
+
+    private fun distanceWords(d: Double): String = when {
+        d < 1000 -> "${round50(d)} metres"
+        d < 10_000 -> String.format(Locale.US, "%.1f kilometres", d / 1000)
+        else -> "${(d / 1000).roundToInt()} kilometres"
+    }
+
+    private fun notifyOn(key: String) = prefs.getBoolean("n_$key", true)
 
     private fun checkAhead(loc: Location, speedKmh: Double) {
         val h = heading ?: return
@@ -354,6 +509,7 @@ class MainActivity : Activity() {
         val lon = loc.longitude
         val warnDist = (speedKmh / 3.6 * 8).coerceIn(100.0, 450.0)
 
+        // Bumps (always on)
         val mine = bumps.nearestAhead(lat, lon, h, warnDist)
         val mapped = places.nearestAhead("bump", lat, lon, h, warnDist)
         if (mine != null && (mapped == null || mine.second <= mapped.second)) {
@@ -363,8 +519,21 @@ class MainActivity : Activity() {
             alerts.fire("o:" + mapped.first.key(), "Speed bump ahead, ${round50(mapped.second)} metres", 120_000, true)
         }
 
-        places.nearestAhead("school", lat, lon, h, 300.0)?.let {
+        if (notifyOn("school")) places.nearestAhead("school", lat, lon, h, 300.0)?.let {
             alerts.fire("s:" + it.first.key(), "School ahead. Watch for bumps and children", 300_000)
+        }
+
+        // Upcoming places (information)
+        if (notifyOn("town")) places.nearestAhead("town", lat, lon, h, 10_000.0, 15.0)?.let { (p, d) ->
+            if (d > 1500) alerts.fireInfo("t:" + p.key(), "${p.name.ifEmpty { "Town" }} ahead, ${distanceWords(d)}", 3_600_000)
+        }
+        if (notifyOn("fuel")) places.nearestAhead("fuel", lat, lon, h, 3000.0, 20.0)?.let { (p, d) ->
+            val name = if (p.name.isNotEmpty()) "${p.name}, " else ""
+            alerts.fireInfo("f:" + p.key(), "Petrol station ahead, $name${distanceWords(d)}", 3_600_000)
+        }
+        if (notifyOn("mosque")) places.nearestAhead("mosque", lat, lon, h, 1500.0, 25.0)?.let { (p, d) ->
+            val name = if (p.name.isNotEmpty()) "${p.name}, " else ""
+            alerts.fireInfo("m:" + p.key(), "Mosque ahead, $name${distanceWords(d)}", 3_600_000)
         }
 
         if (speedKmh > 55 && places.inTown(lat, lon)) {
@@ -372,7 +541,102 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------- Bump detection ----------
+    // ---------- Destination ----------
+
+    private fun setDestination(lat: Double?, lon: Double?, label: String, announce: Boolean = true) {
+        destLat = lat
+        destLon = lon
+        destLabel = label
+        navMap.setDestination(lat, lon)
+        if (lat == null || lon == null) {
+            prefs.edit().remove("destLat").remove("destLon").remove("destName").apply()
+            destCard.visibility = View.GONE
+            return
+        }
+        prefs.edit().putFloat("destLat", lat.toFloat()).putFloat("destLon", lon.toFloat()).putString("destName", label).apply()
+        destName.text = label.ifEmpty { "Destination" }
+        destCard.visibility = View.VISIBLE
+        lastLoc?.let { updateDestination(it) } ?: run { destInfo.text = "Waiting for GPS" }
+        if (announce) {
+            navMap.overview()
+            ui.postDelayed({ navMap.recenter() }, 8000)
+        }
+    }
+
+    private fun updateDestination(loc: Location) {
+        val la = destLat ?: return
+        val lo = destLon ?: return
+        val d = Geo.dist(loc.latitude, loc.longitude, la, lo)
+        if (d < 300) {
+            alerts.fireInfo("arrived", "You have arrived, ${destLabel.ifEmpty { "destination" }}", 600_000)
+            setDestination(null, null, "")
+            return
+        }
+        val dir = Geo.compass(Geo.bearing(loc.latitude, loc.longitude, la, lo))
+        val km = if (d < 10_000) String.format(Locale.US, "%.1f km", d / 1000) else "${(d / 1000).roundToInt()} km"
+        destInfo.text = "$km $dir, in a straight line"
+    }
+
+    private fun searchDialog() {
+        if (places.places.isEmpty()) {
+            flash("Load places.csv first. Menu, then Setup")
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "Town, village, petrol station, mosque, or -6.80, 39.28"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        }
+        val results = ArrayList<Place>()
+        val labels = ArrayList<String>()
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        val list = ListView(this).apply { this.adapter = adapter }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20f), dp(8f), dp(20f), 0)
+            addView(input)
+            addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230f)))
+        }
+        val typeName = mapOf("town" to "town", "village" to "village", "fuel" to "petrol station", "mosque" to "mosque", "school" to "school")
+        val coords = Regex("^\\s*(-?\\d+(?:\\.\\d+)?)\\s*,\\s*(-?\\d+(?:\\.\\d+)?)\\s*$")
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Where to?")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .create()
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val q = s?.toString() ?: ""
+                results.clear()
+                labels.clear()
+                val m = coords.find(q)
+                if (m != null) {
+                    val la = m.groupValues[1].toDouble()
+                    val lo = m.groupValues[2].toDouble()
+                    results.add(Place("coords", la, lo, String.format(Locale.US, "%.5f, %.5f", la, lo)))
+                    labels.add("Go to these coordinates")
+                } else {
+                    val loc = lastLoc
+                    for (p in places.search(q, loc?.latitude, loc?.longitude)) {
+                        results.add(p)
+                        val dist = loc?.let { "  ·  ${(Geo.dist(it.latitude, it.longitude, p.lat, p.lon) / 1000).roundToInt()} km" } ?: ""
+                        labels.add("${p.name}  —  ${typeName[p.type] ?: p.type}$dist")
+                    }
+                }
+                adapter.notifyDataSetChanged()
+            }
+        })
+        list.setOnItemClickListener { _, _, pos, _ ->
+            val p = results[pos]
+            dialog.dismiss()
+            setDestination(p.lat, p.lon, p.name)
+        }
+        dialog.show()
+        input.requestFocus()
+    }
+
+    // ---------- Bumps ----------
 
     private fun startSensors() {
         if (sensorManager != null) return
@@ -382,7 +646,6 @@ class MainActivity : Activity() {
         sensorManager = sm
     }
 
-    /** Where we probably are right now (GPS updates once a second, so move the last fix forward). */
     private fun currentPosition(): Pair<Double, Double>? {
         val loc = lastLoc ?: return null
         val ageS = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1e9
@@ -394,10 +657,10 @@ class MainActivity : Activity() {
 
     private fun onBumpHit(severity: Double) {
         val speed = obdData.speed?.toDouble() ?: gpsSpeedKmh
-        if (speed < 8) return // ignore doors closing, people getting in, etc.
+        if (speed < 8) return
         val pos = currentPosition() ?: return
         val b = bumps.add(pos.first, pos.second, severity)
-        flash(if (b.hits > 1) "Bump logged (hit ${b.hits} times)" else "Bump logged")
+        flash(if (b.hits > 1) "Bump logged, hit ${b.hits} times" else "Bump logged")
         refreshMarkers(true)
     }
 
@@ -410,6 +673,74 @@ class MainActivity : Activity() {
         bumps.add(pos.first, pos.second, 0.0)
         flash("Bump marked here")
         refreshMarkers(true)
+    }
+
+    /** Send nearby bumps (within 15 km) to the map. */
+    private fun refreshMarkers(force: Boolean) {
+        val loc = lastLoc ?: return
+        val prev = lastMarkerCenter
+        if (!force && prev != null && prev.distanceTo(loc) < 1000) return
+        lastMarkerCenter = loc
+        val lat = loc.latitude
+        val lon = loc.longitude
+        val mine = bumps.bumps.filter { Geo.dist(lat, lon, it.lat, it.lon) < 15_000 }.map { Pair(it.lat, it.lon) }
+        val mapped = places.places.filter {
+            it.type == "bump" && abs(it.lat - lat) < 0.15 && abs(it.lon - lon) < 0.15
+        }.map { Pair(it.lat, it.lon) }
+        navMap.setBumps(mine, mapped)
+    }
+
+    // ---------- Menu ----------
+
+    private fun menuDialog() {
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (updater.available > 0) actions.add(Pair("Install app update (version ${updater.available})") { installUpdate() })
+        actions.add(Pair("Connect OBD (iCar Pro)") { pickObdDevice() })
+        actions.add(Pair("Filled up: full tank") { fullTankDialog() })
+        actions.add(Pair("Engine fault codes") { showCodes() })
+        actions.add(Pair("Show whole route (zoom out)") { navMap.overview() })
+        actions.add(Pair("Notifications") { notificationsDialog() })
+        actions.add(Pair("Setup: load map and places") { setupDialog() })
+        if (updater.available == 0) actions.add(Pair("Check for app update") {
+            flash("Checking for updates")
+            updater.check { v -> btnMenu.badge = true; say("App update ready. Open the menu to install version $v", 0) }
+        })
+        AlertDialog.Builder(this)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun notificationsDialog() {
+        val keys = arrayOf("town", "fuel", "mosque", "school")
+        val names = arrayOf("Upcoming towns", "Petrol stations", "Mosques", "Schools")
+        val checked = keys.map { notifyOn(it) }.toBooleanArray()
+        AlertDialog.Builder(this)
+            .setTitle("Tell me about")
+            .setMultiChoiceItems(names, checked) { _, i, on -> prefs.edit().putBoolean("n_${keys[i]}", on).apply() }
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    // ---------- Updates ----------
+
+    private fun installUpdate() {
+        updater.install { msg -> flash(msg) }
+    }
+
+    private val installReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    @Suppress("DEPRECATION")
+                    val confirm = i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
+                    confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (confirm != null) startActivity(confirm)
+                }
+                PackageInstaller.STATUS_SUCCESS -> flash("App updated")
+                else -> flash("Update not installed: " + (i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "cancelled"))
+            }
+        }
     }
 
     // ---------- OBD ----------
@@ -507,9 +838,10 @@ class MainActivity : Activity() {
 
     private fun setupDialog() {
         val items = arrayOf(
-            "Load offline map (tanzania.map)",
-            "Load speed bumps, schools and towns (places.csv)",
-            "Saved by you: ${bumps.bumps.size} bumps  ·  From OpenStreetMap: ${places.count("bump")} bumps",
+            "Load offline map (tanzania.pmtiles)",
+            "Load places: bumps, towns, petrol, mosques (places.csv)",
+            "Saved by you: ${bumps.bumps.size} bumps. From OpenStreetMap: ${places.count("bump")} bumps, " +
+                "${places.count("fuel")} petrol stations, ${places.count("mosque")} mosques",
         )
         AlertDialog.Builder(this)
             .setTitle("Setup")
@@ -522,8 +854,6 @@ class MainActivity : Activity() {
             .setNegativeButton("Close", null)
             .show()
     }
-
-    // ---------- Files (map and OSM data) ----------
 
     private fun pickFile(req: Int) {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -540,7 +870,7 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         val target = when (requestCode) {
-            REQ_MAP -> File(filesDir, "tanzania.map")
+            REQ_MAP -> mapFile()
             REQ_PLACES -> File(filesDir, "places.csv")
             else -> return
         }
@@ -554,12 +884,13 @@ class MainActivity : Activity() {
                 if (requestCode == REQ_PLACES) places.load()
                 ui.post {
                     if (requestCode == REQ_MAP) {
-                        reloadMap()
+                        navMap.setMapFile(target)
+                        tvNoMap.visibility = View.GONE
                         flash("Map loaded")
                     } else {
                         flash(
-                            "Loaded ${places.count("bump")} speed bumps, ${places.count("school")} schools, " +
-                                "${places.count("town") + places.count("village")} towns and villages"
+                            "Loaded ${places.count("bump")} speed bumps, ${places.count("fuel")} petrol stations, " +
+                                "${places.count("mosque")} mosques, ${places.count("town") + places.count("village")} towns and villages"
                         )
                         refreshMarkers(true)
                     }
@@ -568,121 +899,5 @@ class MainActivity : Activity() {
                 ui.post { flash("Loading failed: ${e.message}") }
             }
         }.start()
-    }
-
-    // ---------- Map ----------
-
-    /** A built-in map style, preferring a dark one for night driving. Returns the style and whether it is dark. */
-    private fun mapTheme(): Pair<XmlRenderTheme, Boolean> {
-        // The class holding the built-in styles moved between mapsforge versions; try both.
-        val classes = listOf(
-            "org.mapsforge.map.rendertheme.internal.MapsforgeThemes",
-            "org.mapsforge.map.rendertheme.InternalRenderTheme",
-        )
-        for (field in listOf("MOTORIDER_DARK", "DARK", "DEFAULT")) {
-            for (n in classes) {
-                try {
-                    val theme = Class.forName(n).getField(field).get(null) as XmlRenderTheme
-                    return Pair(theme, field != "DEFAULT")
-                } catch (_: Throwable) {
-                }
-            }
-        }
-        throw IllegalStateException("built-in map style not found")
-    }
-
-    private fun initMap() {
-        val f = File(filesDir, "tanzania.map")
-        if (!f.exists()) {
-            tvNoMap.visibility = View.VISIBLE
-            return
-        }
-        try {
-            val mv = MapView(this)
-            mv.isClickable = true
-            mv.mapScaleBar.isVisible = true
-            mv.setBuiltInZoomControls(true)
-            val cache = AndroidUtil.createTileCache(
-                this, "mapcache", mv.model.displayModel.tileSize, 1f, mv.model.frameBufferModel.overdrawFactor
-            )
-            val layer = TileRendererLayer(cache, MapFile(f), mv.model.mapViewPosition, AndroidGraphicFactory.INSTANCE)
-            val (theme, dark) = mapTheme()
-            layer.setXmlRenderTheme(theme)
-            mv.layerManager.layers.add(layer)
-            // If only the light style exists, dim it so it doesn't glare at night.
-            mapDim.visibility = if (dark) View.GONE else View.VISIBLE
-            val start = lastLoc
-            mv.setCenter(if (start != null) LatLong(start.latitude, start.longitude) else LatLong(-6.7924, 39.2083))
-            mv.setZoomLevel(15.toByte())
-            mapHolder.addView(mv, 0, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            mapView = mv
-            tvNoMap.visibility = View.GONE
-        } catch (e: Exception) {
-            tvNoMap.text = "Map error: ${e.message}"
-            tvNoMap.visibility = View.VISIBLE
-        }
-    }
-
-    private fun reloadMap() {
-        mapView?.let {
-            mapHolder.removeView(it)
-            it.destroyAll()
-        }
-        mapView = null
-        posCircle = null
-        markerLayers.clear()
-        lastMarkerCenter = null
-        initMap()
-        lastLoc?.let { updateMapPosition(it) }
-    }
-
-    private fun paint(color: Int, fill: Boolean): Paint = AndroidGraphicFactory.INSTANCE.createPaint().apply {
-        setColor(color)
-        setStyle(if (fill) Style.FILL else Style.STROKE)
-        setStrokeWidth(3f)
-    }
-
-    private fun updateMapPosition(loc: Location) {
-        val mv = mapView ?: return
-        val ll = LatLong(loc.latitude, loc.longitude)
-        val c = posCircle
-        if (c == null) {
-            posCircle = Circle(ll, 14f, paint(Pal.INSTRUMENT, true), paint(Pal.NIGHT, false))
-                .also { mv.layerManager.layers.add(it) }
-        } else {
-            c.setLatLong(ll)
-            c.requestRedraw()
-        }
-        mv.setCenter(ll)
-        refreshMarkers(false)
-    }
-
-    /** Draw saved bumps (red) and OpenStreetMap bumps (orange) within 3 km. */
-    private fun refreshMarkers(force: Boolean) {
-        val mv = mapView ?: return
-        val loc = lastLoc ?: return
-        val prev = lastMarkerCenter
-        if (!force && prev != null && prev.distanceTo(loc) < 1000) return
-        lastMarkerCenter = loc
-        val layers = mv.layerManager.layers
-        markerLayers.forEach { layers.remove(it) }
-        markerLayers.clear()
-        val red = paint(Pal.URGENT, true)
-        val orange = paint(Pal.CAUTION, true)
-        val edge = paint(Pal.NIGHT, false)
-        val lat = loc.latitude
-        val lon = loc.longitude
-        for (b in bumps.bumps) {
-            if (Geo.dist(lat, lon, b.lat, b.lon) < 3000) markerLayers.add(Circle(LatLong(b.lat, b.lon), 10f, red, edge))
-        }
-        for (p in places.places) {
-            if (p.type != "bump" || abs(p.lat - lat) > 0.03 || abs(p.lon - lon) > 0.03) continue
-            if (Geo.dist(lat, lon, p.lat, p.lon) < 3000) markerLayers.add(Circle(LatLong(p.lat, p.lon), 10f, orange, edge))
-        }
-        markerLayers.forEach { layers.add(it) }
-        posCircle?.let {
-            layers.remove(it)
-            layers.add(it)
-        }
     }
 }

@@ -11,8 +11,27 @@ android {
         applicationId = "tz.lc200.carcomputer"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        // Each GitHub build gets a higher number, so the app can tell when an update is newer.
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 100
+        versionName = "1." + ((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 100)
+    }
+
+    // One permanent signing key (kept as a GitHub secret), so updates install over the old app.
+    val keystore = rootProject.file("lc200.keystore")
+    signingConfigs {
+        create("fixed") {
+            if (keystore.exists()) {
+                storeFile = keystore
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = "lc200"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        getByName("debug") {
+            if (keystore.exists()) signingConfig = signingConfigs.getByName("fixed")
+        }
     }
 
     compileOptions {
@@ -24,14 +43,7 @@ android {
     }
 }
 
-val mapsforge = "0.21.0"
-
 dependencies {
-    // Offline map rendering (no internet needed)
-    implementation("org.mapsforge:mapsforge-core:$mapsforge")
-    implementation("org.mapsforge:mapsforge-map:$mapsforge")
-    implementation("org.mapsforge:mapsforge-map-reader:$mapsforge")
-    implementation("org.mapsforge:mapsforge-map-android:$mapsforge")
-    implementation("org.mapsforge:mapsforge-themes:$mapsforge")
-    implementation("com.caverock:androidsvg:1.4")
+    // Free, open-source map engine (draws the offline 3D driving map)
+    implementation("org.maplibre.gl:android-sdk:11.7.0")
 }

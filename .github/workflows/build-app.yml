@@ -6,10 +6,13 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
@@ -22,8 +25,50 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      # Map label fonts, packed inside the app so labels work offline.
+      - name: Add map label fonts
+        run: |
+          mkdir -p fonts-zip fonts
+          gh release download v2.0 -R openmaptiles/fonts -D fonts-zip -p '*.zip'
+          for z in fonts-zip/*.zip; do unzip -q -o "$z" -d fonts; done
+          reg=$(find fonts -type d -name "Noto Sans Regular" | head -1)
+          bold=$(find fonts -type d -name "Noto Sans Bold" | head -1)
+          if [ -z "$reg" ]; then echo "Font folders found:"; find fonts -maxdepth 3 -type d | head -40; exit 1; fi
+          [ -z "$bold" ] && bold="$reg"
+          for pair in "NotoSans-Regular:$reg" "NotoSans-Bold:$bold"; do
+            name="${pair%%:*}"; dir="${pair#*:}"
+            out="app/src/main/assets/glyphs/$name"; mkdir -p "$out"
+            for r in 0-255 256-511 512-767 768-1023 1024-1279 7680-7935 8192-8447 8448-8703 65280-65535; do
+              [ -f "$dir/$r.pbf" ] && cp "$dir/$r.pbf" "$out/"
+            done
+          done
+          ls -la app/src/main/assets/glyphs/*
+
+      # The permanent signing key (from the repository's secrets), so updates install over the old app.
+      - name: Add signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then echo "$KEYSTORE_B64" | base64 -d > lc200.keystore; echo "Signing key added"; else echo "::warning::No signing key secret yet; using a temporary key"; fi
+
       - name: Build the app
-        run: gradle assembleDebug --no-daemon --stacktrace
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+
+      # If the build fails, write the errors into an issue so they can be read and fixed.
+      - name: Report build errors
+        if: failure()
+        run: |
+          {
+            echo "Build ${{ github.run_number }} failed on commit ${{ github.sha }}."
+            echo '```'
+            grep -E "^e: |error:|What went wrong|Could not|Unresolved|> " build.log | head -120
+            echo '```'
+          } > errors.md
+          gh issue create --title "Build ${{ github.run_number }} failed" --body-file errors.md
 
       - name: Save the app for download
         uses: actions/upload-artifact@v4
@@ -31,16 +76,15 @@ jobs:
           name: LC200-Car-Computer-app
           path: app/build/outputs/apk/debug/app-debug.apk
 
-      # Puts the app on the Releases page, so the phone can download it directly.
+      # Puts the app on the Releases page, so the phone (and the app's updater) can download it.
       - name: Publish to the Releases page
         if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk LC200-Car-Computer.apk
+          echo $(( ${{ github.run_number }} + 100 )) > version.txt
           gh release delete app-latest -y --cleanup-tag || true
-          gh release create app-latest LC200-Car-Computer.apk \
+          gh release create app-latest LC200-Car-Computer.apk version.txt \
             --target "${{ github.sha }}" \
             --title "LC200 Car Computer (latest)" \
-            --notes "Open this page on the Galaxy S10e and tap LC200-Car-Computer.apk to install. Built from commit ${{ github.sha }}." \
+            --notes "Version $(cat version.txt). Open this page on the Galaxy S10e and tap LC200-Car-Computer.apk to install. After the first install, the app offers updates by itself." \
             --latest

@@ -20,19 +20,38 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
-/** The app's palette: an instrument cluster that reads at night and in harsh sun. */
+/** The app's palette. Light by day, dark at night; call [setNight] to switch, then redraw. */
 object Pal {
-    val NIGHT = Color.parseColor("#0E1A24")     // background
-    val PANEL = Color.parseColor("#16263A")     // tiles, buttons
-    val TRACK = Color.parseColor("#1F3350")     // empty gauge track
-    val INSTRUMENT = Color.parseColor("#CFE8FF") // readings
-    val MUTED = Color.parseColor("#7F97AD")     // labels
-    val TICK = Color.parseColor("#4C6680")
-    val RPM = Color.parseColor("#5F86AD")
-    val OK = Color.parseColor("#7BC67E")        // savanna green
-    val CAUTION = Color.parseColor("#E0A94A")   // murram ochre
-    val URGENT = Color.parseColor("#FF4D4D")    // signal red
-    val INFO = Color.parseColor("#6FA8DC")
+    var night = false
+        private set
+
+    var BG = 0; var PANEL = 0; var TILE = 0; var TRACK = 0; var RING = 0
+    var TEXT = 0; var STRONG = 0; var MUTED = 0; var TICK = 0; var RPM = 0; var ACCENT = 0
+    var OK = 0; var CAUTION = 0; var URGENT = 0; var INFO = 0
+    var ALERT_BG = 0; var ALERT_SUB = 0
+    val SIGN_INK = Color.parseColor("#0F172A")
+
+    // Kept for code that still uses the old names.
+    val NIGHT get() = BG
+    val INSTRUMENT get() = TEXT
+
+    init { setNight(false) }
+
+    fun setNight(n: Boolean) {
+        night = n
+        fun c(s: String) = Color.parseColor(s)
+        if (!n) {
+            BG = c("#EEF2F6"); PANEL = c("#FFFFFF"); TILE = c("#F2F5F9"); TRACK = c("#E3E8EF"); RING = c("#EDF1F6")
+            TEXT = c("#1F2A37"); STRONG = c("#0F172A"); MUTED = c("#6B7785"); TICK = c("#A3AEBC"); RPM = c("#8FB3E8")
+            ACCENT = c("#2F6FE4"); OK = c("#2E9E5B"); CAUTION = c("#D98E04"); URGENT = c("#E5383B"); INFO = c("#2F6FE4")
+            ALERT_BG = Color.argb(248, 255, 255, 255); ALERT_SUB = c("#4B5563")
+        } else {
+            BG = c("#0E1A24"); PANEL = c("#132231"); TILE = c("#1A2C40"); TRACK = c("#22364D"); RING = c("#1A2B3F")
+            TEXT = c("#CFE8FF"); STRONG = c("#FFFFFF"); MUTED = c("#7F97AD"); TICK = c("#4C6680"); RPM = c("#5F86AD")
+            ACCENT = c("#8EC5FF"); OK = c("#7BC67E"); CAUTION = c("#E0A94A"); URGENT = c("#FF4D4D"); INFO = c("#6FA8DC")
+            ALERT_BG = Color.argb(248, 14, 26, 36); ALERT_SUB = c("#9FB4C7")
+        }
+    }
 
     val condensed: Typeface = Typeface.create("sans-serif-condensed", Typeface.NORMAL)
     val condensedBold: Typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
@@ -45,10 +64,10 @@ private fun View.sp(v: Float) = v * resources.displayMetrics.scaledDensity
 fun stylePill(b: Button) {
     val d = b.resources.displayMetrics.density
     b.background = GradientDrawable().apply {
-        setColor(Pal.PANEL)
+        setColor(Pal.TILE)
         cornerRadius = 12 * d
     }
-    b.setTextColor(Pal.INSTRUMENT)
+    b.setTextColor(Pal.TEXT)
     b.typeface = Pal.condensed
     b.isAllCaps = false
     b.stateListAnimator = null
@@ -63,7 +82,7 @@ class GaugeView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     private var shown = 0f
     private var rpm: Int? = null
     private var status = "Connecting…"
-    private var statusColor = Pal.MUTED
+    private var statusOk = false
 
     private val maxSpeed = 160f
     private val maxRpm = 6000f
@@ -75,11 +94,11 @@ class GaugeView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val oval = RectF()
 
-    fun update(speedKmh: Float, rpmNow: Int?, statusText: String, statusOk: Boolean) {
+    fun update(speedKmh: Float, rpmNow: Int?, statusText: String, ok: Boolean) {
         target = speedKmh.coerceAtLeast(0f)
         rpm = rpmNow
         status = statusText
-        statusColor = if (statusOk) Pal.OK else Pal.CAUTION
+        statusOk = ok
         postInvalidateOnAnimation()
     }
 
@@ -108,7 +127,7 @@ class GaugeView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         oval.set(cx - r, cy - r, cx + r, cy + r)
         c.drawArc(oval, start, sweep, false, arcPaint)
         arcPaint.strokeWidth = band * 0.25f
-        arcPaint.color = Color.parseColor("#1A2B3F")
+        arcPaint.color = Pal.RING
         oval.set(cx - outer, cy - outer, cx + outer, cy + outer)
         c.drawArc(oval, start, sweep, false, arcPaint)
 
@@ -121,7 +140,7 @@ class GaugeView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         // Ticks and numbers every 20 km/h
         text.typeface = Pal.condensed
         text.textSize = r * 0.11f
-        text.color = Color.parseColor("#5F7A94")
+        text.color = Pal.TICK
         linePaint.color = Pal.TICK
         linePaint.strokeWidth = dp(1.5f)
         var s = 0
@@ -145,25 +164,25 @@ class GaugeView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
 
         // Speed arc
         arcPaint.strokeWidth = band
-        arcPaint.color = if (shown >= 100f) Pal.CAUTION else Pal.INSTRUMENT
+        arcPaint.color = if (shown >= 100f) Pal.CAUTION else Pal.ACCENT
         oval.set(cx - r, cy - r, cx + r, cy + r)
         c.drawArc(oval, start, sweep * (shown / maxSpeed).coerceIn(0.003f, 1f), false, arcPaint)
 
         // Digital speed
         text.typeface = Pal.condensedBold
-        text.color = Color.WHITE
+        text.color = Pal.STRONG
         text.textSize = r * 0.78f
         c.drawText(shown.toInt().toString(), cx, cy + text.textSize * 0.34f, text)
         text.typeface = Pal.condensed
         text.textSize = r * 0.14f
         text.color = Pal.MUTED
         c.drawText("km/h", cx, cy + r * 0.50f, text)
-        text.color = Color.parseColor("#9FB4C7")
+        text.color = Pal.MUTED
         c.drawText(rpm?.let { String.format("%,d rpm", it) } ?: "-- rpm", cx, cy + r * 0.68f, text)
 
         // Connection status at the bottom
         text.textSize = sp(12f)
-        text.color = statusColor
+        text.color = if (statusOk) Pal.OK else Pal.CAUTION
         c.drawText(status, cx, h - dp(6f), text)
     }
 }
@@ -192,7 +211,7 @@ class TileView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         val w = width.toFloat()
         val h = height.toFloat()
         p.style = Paint.Style.FILL
-        p.color = Pal.PANEL
+        p.color = Pal.TILE
         rect.set(0f, 0f, w, h)
         c.drawRoundRect(rect, dp(10f), dp(10f), p)
 
@@ -210,7 +229,7 @@ class TileView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         val base = h - (if (hasBar) dp(13f) else dp(8f))
         p.typeface = Pal.condensedBold
         p.textSize = min(sp(22f), h * 0.42f)
-        p.color = Pal.INSTRUMENT
+        p.color = Pal.STRONG
         c.drawText(value, left, base, p)
         val vw = p.measureText(value)
         p.typeface = Pal.condensed
@@ -226,7 +245,7 @@ class TileView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
 
         bar?.let {
             val y = h - dp(8f)
-            p.color = Color.parseColor("#22364D")
+            p.color = Pal.TRACK
             rect.set(left, y, w - dp(10f), y + dp(3f))
             c.drawRoundRect(rect, dp(2f), dp(2f), p)
             p.color = state
@@ -286,7 +305,12 @@ class AlertBannerView @JvmOverloads constructor(ctx: Context, attrs: AttributeSe
 
         p.shader = null
         p.style = Paint.Style.FILL
-        p.color = Color.argb(245, 14, 26, 36)
+        if (!Pal.night) {
+            p.color = Color.argb(40, 15, 23, 42)
+            rect.set(0f, dp(3f), w, h)
+            c.drawRoundRect(rect, rad, rad, p)
+        }
+        p.color = Pal.ALERT_BG
         rect.set(0f, 0f, w, h)
         c.drawRoundRect(rect, rad, rad, p)
 
@@ -327,11 +351,11 @@ class AlertBannerView @JvmOverloads constructor(ctx: Context, attrs: AttributeSe
         val tx = sx + sw + dp(16f)
         p.typeface = Pal.condensedBold
         p.textSize = sp(28f)
-        p.color = Color.WHITE
+        p.color = Pal.STRONG
         c.drawText(fit(title, w - tx - dp(12f)), tx, h / 2 + dp(2f), p)
         p.typeface = Pal.condensed
         p.textSize = sp(17f)
-        p.color = Color.parseColor("#9FB4C7")
+        p.color = Pal.ALERT_SUB
         c.drawText(fit(sub, w - tx - dp(12f)), tx, h / 2 + sp(24f), p)
     }
 
@@ -347,7 +371,7 @@ class AlertBannerView @JvmOverloads constructor(ctx: Context, attrs: AttributeSe
         p.style = Paint.Style.STROKE
         p.strokeWidth = dp(3.5f)
         p.strokeCap = Paint.Cap.ROUND
-        p.color = Pal.NIGHT
+        p.color = Pal.SIGN_INK
         val b = y + h - dp(6f)
         path.reset()
         when (icon) {
@@ -383,5 +407,100 @@ class AlertBannerView @JvmOverloads constructor(ctx: Context, attrs: AttributeSe
             }
         }
         c.drawPath(path, p)
+    }
+}
+
+/** Round floating button with a drawn icon (recenter, bump, menu). */
+class RoundButton @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = null) : View(ctx, attrs) {
+    enum class Icon { RECENTER, BUMP, MENU, SEARCH, PLUS, MINUS }
+
+    var icon = Icon.MENU
+    var primary = false
+    var badge = false
+        set(v) { field = v; invalidate() }
+
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val path = Path()
+
+    init {
+        isClickable = true
+        isFocusable = true
+        elevation = dp(6f)
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                outline.setOval(0, 0, view.width, view.height)
+            }
+        }
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val cx = w / 2
+        val cy = h / 2
+        val r = min(w, h) / 2
+        p.style = Paint.Style.FILL
+        p.color = if (primary) Pal.ACCENT else Pal.PANEL
+        if (isPressed) p.alpha = 200
+        c.drawCircle(cx, cy, r, p)
+        p.alpha = 255
+
+        val ink = if (primary) (if (Pal.night) Pal.SIGN_INK else Color.WHITE) else Pal.ACCENT
+        p.color = ink
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = r * 0.11f
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        path.reset()
+        when (icon) {
+            Icon.RECENTER -> {
+                // Navigation arrow
+                path.moveTo(cx, cy - r * 0.45f)
+                path.lineTo(cx + r * 0.34f, cy + r * 0.38f)
+                path.lineTo(cx, cy + r * 0.18f)
+                path.lineTo(cx - r * 0.34f, cy + r * 0.38f)
+                path.close()
+                p.style = Paint.Style.FILL
+            }
+            Icon.BUMP -> {
+                // Bump with a plus: "mark a bump here"
+                path.moveTo(cx - r * 0.5f, cy + r * 0.3f)
+                path.quadTo(cx - r * 0.1f, cy - r * 0.35f, cx + r * 0.3f, cy + r * 0.3f)
+                path.moveTo(cx + r * 0.38f, cy - r * 0.48f)
+                path.lineTo(cx + r * 0.38f, cy - r * 0.12f)
+                path.moveTo(cx + r * 0.2f, cy - r * 0.3f)
+                path.lineTo(cx + r * 0.56f, cy - r * 0.3f)
+            }
+            Icon.SEARCH -> {
+                path.addCircle(cx - r * 0.08f, cy - r * 0.08f, r * 0.3f, Path.Direction.CW)
+                path.moveTo(cx + r * 0.14f, cy + r * 0.14f)
+                path.lineTo(cx + r * 0.42f, cy + r * 0.42f)
+            }
+            Icon.PLUS -> {
+                path.moveTo(cx - r * 0.36f, cy); path.lineTo(cx + r * 0.36f, cy)
+                path.moveTo(cx, cy - r * 0.36f); path.lineTo(cx, cy + r * 0.36f)
+            }
+            Icon.MINUS -> {
+                path.moveTo(cx - r * 0.36f, cy); path.lineTo(cx + r * 0.36f, cy)
+            }
+            Icon.MENU -> {
+                for (k in -1..1) {
+                    path.moveTo(cx - r * 0.38f, cy + k * r * 0.26f)
+                    path.lineTo(cx + r * 0.38f, cy + k * r * 0.26f)
+                }
+            }
+        }
+        c.drawPath(path, p)
+
+        if (badge) {
+            p.style = Paint.Style.FILL
+            p.color = Pal.URGENT
+            c.drawCircle(cx + r * 0.62f, cy - r * 0.62f, r * 0.2f, p)
+        }
+    }
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        invalidate()
     }
 }
