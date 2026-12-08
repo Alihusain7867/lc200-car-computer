@@ -121,6 +121,11 @@ class MainActivity : Activity() {
     private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
     private fun mapFile() = File(filesDir, "tanzania.pmtiles")
 
+    /** True if [f] starts like a PMTiles map (the 3D map), not the old tanzania.map. */
+    private fun isPmtiles(f: File): Boolean = try {
+        f.inputStream().use { val b = ByteArray(7); it.read(b) == 7 && String(b, Charsets.US_ASCII) == "PMTiles" }
+    } catch (_: Exception) { false }
+
     // ---------- Lifecycle ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -167,8 +172,11 @@ class MainActivity : Activity() {
         )
         navMap = NavMap(mapView)
         navMap.onFollowChanged = { following -> btnRecenter.visibility = if (following) View.GONE else View.VISIBLE }
-        navMap.start(mapFile().takeIf { it.exists() }, Pal.night)
-        tvNoMap.visibility = if (mapFile().exists()) View.GONE else View.VISIBLE
+        navMap.onError = { msg -> flash("Map problem, ${msg.take(80)}") }
+        val goodMap = mapFile().exists() && isPmtiles(mapFile())
+        navMap.start(mapFile().takeIf { goodMap }, Pal.night)
+        if (mapFile().exists() && !goodMap) tvNoMap.text = "The loaded map is the old kind.\nOpen the menu, Setup, and load tanzania.pmtiles"
+        tvNoMap.visibility = if (goodMap) View.GONE else View.VISIBLE
 
         bumps = BumpStore(File(filesDir, "bumps.csv"))
         places = PlaceStore(File(filesDir, "places.csv"))
@@ -839,6 +847,7 @@ class MainActivity : Activity() {
         val items = arrayOf(
             "Load offline map (tanzania.pmtiles)",
             "Load places: bumps, towns, petrol, mosques (places.csv)",
+            "Map check (if the map looks blank)",
             "Saved by you: ${bumps.bumps.size} bumps. From OpenStreetMap: ${places.count("bump")} bumps, " +
                 "${places.count("fuel")} petrol stations, ${places.count("mosque")} mosques",
         )
@@ -848,8 +857,29 @@ class MainActivity : Activity() {
                 when (which) {
                     0 -> pickFile(REQ_MAP)
                     1 -> pickFile(REQ_PLACES)
+                    2 -> mapCheckDialog()
                 }
             }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun mapCheckDialog() {
+        val f = mapFile()
+        val glyphs = try { assets.list("glyphs/NotoSans-Regular")?.size ?: 0 } catch (_: Exception) { 0 }
+        val loc = lastLoc
+        val msg = buildString {
+            append("Map file: ")
+            append(if (!f.exists()) "not loaded" else "${f.length() / 1048576} MB, " + (if (isPmtiles(f)) "valid 3D map" else "WRONG FILE (old map)"))
+            append("\nLabel fonts in app: ").append(if (glyphs > 0) "yes ($glyphs files)" else "missing")
+            append("\nMap camera: ").append(navMap.cameraText())
+            append("\nGPS: ").append(if (loc == null) "no position yet" else String.format(Locale.US, "%.4f, %.4f", loc.latitude, loc.longitude))
+            append("\nApp version: ").append(packageManager.getPackageInfo(packageName, 0).versionName)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Map check")
+            .setMessage(msg)
+            .setPositiveButton("Show Dar es Salaam") { _, _ -> navMap.showDarEsSalaam() }
             .setNegativeButton("Close", null)
             .show()
     }
@@ -879,6 +909,10 @@ class MainActivity : Activity() {
                 val tmp = File(target.path + ".tmp")
                 val input = contentResolver.openInputStream(uri) ?: throw Exception("can't open file")
                 input.use { inp -> tmp.outputStream().use { out -> inp.copyTo(out, 1 shl 16) } }
+                if (requestCode == REQ_MAP && !isPmtiles(tmp)) {
+                    tmp.delete()
+                    throw Exception("that isn't the 3D map. Choose tanzania.pmtiles, not tanzania.map")
+                }
                 if (!tmp.renameTo(target)) throw Exception("can't save file")
                 if (requestCode == REQ_PLACES) places.load()
                 ui.post {

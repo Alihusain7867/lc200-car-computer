@@ -53,10 +53,26 @@ class NavMap(private val mapView: MapView) {
     var following = true
         private set
     var onFollowChanged: ((Boolean) -> Unit)? = null
+    var onError: ((String) -> Unit)? = null
+
+    /** Where the map is looking now, for the map check screen. */
+    fun cameraText(): String {
+        val c = map?.cameraPosition ?: return "Map not started"
+        val t = c.target ?: return "Map not started"
+        return String.format(java.util.Locale.US, "%.4f, %.4f at zoom %.1f", t.latitude, t.longitude, c.zoom)
+    }
+
+    fun showDarEsSalaam() {
+        following = false
+        onFollowChanged?.invoke(false)
+        map?.animateCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder().target(LatLng(-6.8161, 39.2803)).zoom(14.0).tilt(45.0).bearing(0.0).build()), 1500)
+    }
 
     fun start(file: File?, night: Boolean) {
         mapFile = file
         this.night = night
+        mapView.addOnDidFailLoadingMapListener { msg -> onError?.invoke(msg) }
         mapView.getMapAsync { m ->
             map = m
             m.uiSettings.isCompassEnabled = false
