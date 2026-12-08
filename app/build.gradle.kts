@@ -14,6 +14,8 @@ android {
         // Each GitHub build gets a higher number, so the app can tell when an update is newer.
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 100
         versionName = "1." + ((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt() + 100)
+        // The S10e is a 64-bit ARM phone: leaving out other chips makes the app (and updates) much smaller.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     // One permanent signing key (kept as a GitHub secret), so updates install over the old app.
