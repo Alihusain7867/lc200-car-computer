@@ -1,0 +1,45 @@
+name: Make map data
+
+# Run this by hand (Actions tab -> Make map data -> Run workflow).
+# It prepares the two files the app needs for offline use in Tanzania.
+on:
+  workflow_dispatch:
+
+jobs:
+  places:
+    name: Speed bumps, schools and towns
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install osmium
+        run: sudo apt-get update && sudo apt-get install -y osmium-tool
+
+      - name: Download Tanzania OpenStreetMap data
+        run: curl -fL --retry 3 -o tz.osm.pbf https://download.geofabrik.de/africa/tanzania-latest.osm.pbf
+
+      - name: Pick out speed bumps, schools, towns and villages
+        run: |
+          osmium tags-filter tz.osm.pbf nwr/traffic_calming nwr/amenity=school n/place=city,town,village -o filtered.osm.pbf
+          osmium export filtered.osm.pbf -f geojsonseq -o filtered.geojsonseq
+          python3 tools/osm_to_places.py filtered.geojsonseq places.csv
+
+      - name: Save places.csv for download
+        uses: actions/upload-artifact@v4
+        with:
+          name: places-csv
+          path: places.csv
+
+  map:
+    name: Offline map of Tanzania
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download the Tanzania map
+        run: curl -fL --retry 3 -o tanzania.map https://download.mapsforge.org/maps/v5/africa/tanzania.map
+
+      - name: Save tanzania.map for download
+        uses: actions/upload-artifact@v4
+        with:
+          name: tanzania-map
+          path: tanzania.map
+          compression-level: 0
