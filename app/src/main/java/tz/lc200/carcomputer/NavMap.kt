@@ -62,6 +62,32 @@ class NavMap(private val mapView: MapView) {
         return String.format(java.util.Locale.US, "%.4f, %.4f at zoom %.1f", t.latitude, t.longitude, c.zoom)
     }
 
+    /** What the map engine can see right now, for the map check screen. */
+    fun diagnostics(): String {
+        val m = map ?: return "Map engine not started"
+        val st = style
+        val sb = StringBuilder()
+        sb.append("Style loaded: ").append(if (st != null && st.isFullyLoaded) "yes" else "no")
+        sb.append("\nMap source: ").append(if (st?.getSource("openmaptiles") != null) "present" else "missing")
+        val w = mapView.width.toFloat()
+        val h = mapView.height.toFloat()
+        val n = try { m.queryRenderedFeatures(android.graphics.RectF(0f, 0f, w, h)).size } catch (e: Exception) { -1 }
+        sb.append("\nMap features on screen: ").append(n)
+        return sb.toString()
+    }
+
+    /** Loads MapLibre's public demo map over the internet, to test that the engine draws at all. */
+    fun showOnlineTest() {
+        val m = map ?: return
+        following = false
+        onFollowChanged?.invoke(false)
+        m.setStyle(Style.Builder().fromUri("https://demotiles.maplibre.org/style.json"))
+        m.animateCamera(CameraUpdateFactory.newCameraPosition(
+            CameraPosition.Builder().target(LatLng(-6.5, 35.0)).zoom(4.0).tilt(0.0).bearing(0.0).build()), 800)
+    }
+
+    fun reloadOffline() = applyStyle()
+
     fun showDarEsSalaam() {
         following = false
         onFollowChanged?.invoke(false)

@@ -131,6 +131,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(this)
+        // Keep the map engine's warnings and errors so Map check can show them.
+        org.maplibre.android.log.Logger.setLoggerDefinition(MapLog)
+        org.maplibre.android.log.Logger.setVerbosity(org.maplibre.android.log.Logger.WARN)
         if (Build.VERSION.SDK_INT >= 28) {
             // Draw into the camera-hole strip too, so the edge of the screen isn't left empty.
             window.attributes = window.attributes.apply {
@@ -875,11 +878,18 @@ class MainActivity : Activity() {
             append("\nMap camera: ").append(navMap.cameraText())
             append("\nGPS: ").append(if (loc == null) "no position yet" else String.format(Locale.US, "%.4f, %.4f", loc.latitude, loc.longitude))
             append("\nApp version: ").append(packageManager.getPackageInfo(packageName, 0).versionName)
+            append("\n\n").append(navMap.diagnostics())
+            val errs = MapLog.recent()
+            append("\n\nMap engine messages:\n").append(if (errs.isEmpty()) "none" else errs.takeLast(8).joinToString("\n"))
         }
         AlertDialog.Builder(this)
             .setTitle("Map check")
             .setMessage(msg)
             .setPositiveButton("Show Dar es Salaam") { _, _ -> navMap.showDarEsSalaam() }
+            .setNeutralButton("Online test map") { _, _ ->
+                flash("Loading the online test map. Reopen the app to return to your map")
+                navMap.showOnlineTest()
+            }
             .setNegativeButton("Close", null)
             .show()
     }
@@ -933,4 +943,27 @@ class MainActivity : Activity() {
             }
         }.start()
     }
+}
+
+/** Keeps the map engine's recent warnings and errors in memory. */
+object MapLog : org.maplibre.android.log.LoggerDefinition {
+    private val lines = ArrayDeque<String>()
+
+    @Synchronized fun recent(): List<String> = lines.toList()
+
+    @Synchronized private fun add(level: String, msg: String?, tr: Throwable? = null) {
+        lines.addLast("$level: ${msg ?: ""}${tr?.let { " (" + it.message + ")" } ?: ""}".take(240))
+        while (lines.size > 40) lines.removeFirst()
+    }
+
+    override fun v(tag: String, msg: String) {}
+    override fun v(tag: String, msg: String, tr: Throwable) {}
+    override fun d(tag: String, msg: String) {}
+    override fun d(tag: String, msg: String, tr: Throwable) {}
+    override fun i(tag: String, msg: String) {}
+    override fun i(tag: String, msg: String, tr: Throwable) {}
+    override fun w(tag: String, msg: String) = add("Warning", msg)
+    override fun w(tag: String, msg: String, tr: Throwable) = add("Warning", msg, tr)
+    override fun e(tag: String, msg: String) = add("Error", msg)
+    override fun e(tag: String, msg: String, tr: Throwable) = add("Error", msg, tr)
 }
