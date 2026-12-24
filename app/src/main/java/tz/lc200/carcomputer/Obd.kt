@@ -32,7 +32,21 @@ data class ObdData(
     val ltft2: Double? = null,
     val timing: Double? = null,
     val volts: Double? = null,
-    val fuelLevel: Int? = null,
+    val fuelLevel: Double? = null,
+    val ambient: Int? = null,
+    val baro: Int? = null,
+    val oilTemp: Int? = null,
+    val fuelRate: Double? = null,
+    val catTemp: Double? = null,
+    val runtimeS: Int? = null,
+    val kmSinceClear: Int? = null,
+    /** Gearbox oil (ATF) temperature in the pan, and at the torque converter (Toyota-specific). */
+    val atfPan: Double? = null,
+    val atfConverter: Double? = null,
+    /** null = still checking, false = this car doesn't answer the Toyota gearbox command. */
+    val atfAvailable: Boolean? = null,
+    /** Standard readings the engine computer says it supports, e.g. "05", "2F". Empty until known. */
+    val supported: Set<String> = emptySet(),
     val codes: List<String> = emptyList(),
     val connected: Boolean = false,
     val status: String = "OBD: not connected",
@@ -44,6 +58,9 @@ data class ObdData(
         val all = listOfNotNull(b1, b2)
         return if (all.isEmpty()) null else all.average()
     }
+
+    /** False when the car has told us it can't give this standard reading. */
+    fun has(pid: String) = supported.isEmpty() || pid in supported
 }
 
 /** A connection to the ELM327 adapter: send a command, get the reply up to the '>' prompt. */
@@ -232,6 +249,34 @@ object Elm {
         return null
     }
 
+    /**
+     * Data bytes after [key] (e.g. "6182") in any reply, including multi-frame CAN replies
+     * like "00A\r0:618212345678\r1:9ABCDEF0123456".
+     */
+    fun replyBytes(resp: String?, key: String): IntArray? {
+        if (resp == null) return null
+        val joined = StringBuilder()
+        for (raw in resp.uppercase().split('\r', '\n')) {
+            var line = raw.replace(" ", "").trim()
+            if (line.isEmpty() || line.contains("SEARCHING")) continue
+            val m = Regex("^[0-9A-F]:").find(line)
+            if (m != null) line = line.substring(2)
+            else if (line.length <= 3 && line.all { it.isDigit() || it in 'A'..'F' }) continue
+            joined.append(line)
+        }
+        val hex = joined.toString()
+        val i = hex.indexOf(key.uppercase())
+        if (i < 0) return null
+        val out = ArrayList<Int>()
+        var j = i + key.length
+        while (j + 1 < hex.length) {
+            val b = hex.substring(j, j + 2).toIntOrNull(16) ?: break
+            out.add(b)
+            j += 2
+        }
+        return if (out.isEmpty()) null else out.toIntArray()
+    }
+
     /** Fault codes from a mode 03 reply, e.g. "P0301". */
     fun decodeDtcs(resp: String): List<String> {
         val out = LinkedHashSet<String>()
@@ -265,11 +310,21 @@ class ObdSession(
 ) {
     @Volatile private var running = true
     @Volatile private var codesRequested = false
+    @Volatile private var scanListener: ((String, Boolean) -> Unit)? = null
     private var link: ObdLink? = null
     private var data = ObdData(status = "OBD: connecting…")
     private val unsupported = HashSet<String>()
     private val misses = HashMap<String, Int>()
-    private val slow = listOf("05", "04", "11", "10", "06", "07", "08", "09", "0E", "0F", "2F", "RV")
+    private val slowAll = listOf(
+        "05", "04", "11", "10", "0F", "2F", "AT", "46", "0E", "06", "07", "08", "09",
+        "RV", "5C", "5E", "33", "3C", "1F", "31",
+    )
+    private var slow = slowAll
+
+    // Toyota gearbox temperature: which ECU address and command this car answers to.
+    private var atfHeader: String? = null
+    private var atfCmd: String? = null
+    private var atfUnavailable = false
 
     fun start() = Thread({ loop() }, "obd").start()
 
@@ -279,6 +334,9 @@ class ObdSession(
     }
 
     fun requestCodes() { codesRequested = true }
+
+    /** Probes Toyota-specific data (mode 21) on the main computers. [onProgress] gets text, and true when done. */
+    fun requestToyotaScan(onProgress: (String, Boolean) -> Unit) { scanListener = onProgress }
 
     private fun publish(d: ObdData) {
         data = d
@@ -307,6 +365,7 @@ class ObdSession(
                 val l = openLink()
                 link = l
                 initElm(l)
+                readSupported(l)
                 publish(data.copy(connected = true, status = "OBD: connected"))
                 readCodes(l)
                 poll(l)
@@ -336,6 +395,26 @@ class ObdSession(
         }
     }
 
+    /** Asks the engine computer which standard readings it has (PIDs 01-60). */
+    private fun readSupported(l: ObdLink) {
+        val set = HashSet<String>()
+        var base = 0
+        while (base <= 0x40) {
+            val pid = String.format("%02X", base)
+            val b = Elm.pidBytes(l.send("01$pid", 2000), pid) ?: break
+            if (b.size < 4) break
+            for (i in 0 until 32) {
+                if ((b[i / 8] shr (7 - i % 8)) and 1 == 1) set.add(String.format("%02X", base + i + 1))
+            }
+            if (String.format("%02X", base + 0x20) !in set) break
+            base += 0x20
+        }
+        if (set.isNotEmpty()) {
+            slow = slowAll.filter { it == "RV" || it == "AT" || it in set }
+            publish(data.copy(supported = set))
+        }
+    }
+
     private fun readCodes(l: ObdLink) {
         val r = l.send("03", 4000) ?: return
         publish(data.copy(codes = Elm.decodeDtcs(r)))
@@ -359,6 +438,10 @@ class ObdSession(
         var fails = 0
         var lastCodes = System.currentTimeMillis()
         while (running) {
+            scanListener?.let { cb ->
+                scanListener = null
+                toyotaScan(l, cb)
+            }
             var d = data
             val rpmB = query(l, "0C")
             if (rpmB != null && rpmB.size >= 2) d = d.copy(rpm = (rpmB[0] * 256 + rpmB[1]) / 4)
@@ -389,6 +472,7 @@ class ObdSession(
             val v = Regex("(\\d+\\.\\d+)").find(r)?.value?.toDoubleOrNull()
             return if (v != null) d0.copy(volts = v) else d0
         }
+        if (p == "AT") return readAtf(l, d0)
         val b = query(l, p) ?: return d0
         val a = b[0]
         val bb = if (b.size > 1) b[1] else 0
@@ -404,8 +488,96 @@ class ObdSession(
             "09" -> d0.copy(ltft2 = trim)
             "0E" -> d0.copy(timing = a / 2.0 - 64)
             "0F" -> d0.copy(iat = a - 40)
-            "2F" -> d0.copy(fuelLevel = a * 100 / 255)
+            "2F" -> d0.copy(fuelLevel = a * 100.0 / 255)
+            "46" -> d0.copy(ambient = a - 40)
+            "33" -> d0.copy(baro = a)
+            "5C" -> d0.copy(oilTemp = a - 40)
+            "5E" -> d0.copy(fuelRate = (a * 256 + bb) / 20.0)
+            "3C" -> d0.copy(catTemp = (a * 256 + bb) / 10.0 - 40)
+            "1F" -> d0.copy(runtimeS = a * 256 + bb)
+            "31" -> d0.copy(kmSinceClear = a * 256 + bb)
             else -> d0
         }
+    }
+
+    private fun withHeader(l: ObdLink, header: String, cmd: String, timeout: Long = 2000): String? {
+        l.send("ATSH$header", 1000)
+        val r = l.send(cmd, timeout)
+        l.send("ATSH7DF", 1000)
+        return r
+    }
+
+    private fun sane(t: Double) = t > -35 && t < 170
+
+    /** Gearbox oil temperature from the transmission computer (Toyota command 2182, or 21D9 on some engines). */
+    private fun readAtf(l: ObdLink, d0: ObdData): ObdData {
+        if (atfUnavailable) return d0
+        if (atfCmd == null) {
+            for ((h, c) in listOf("7E1" to "2182", "7E0" to "2182", "7E1" to "21D9")) {
+                val b = Elm.replyBytes(withHeader(l, h, c), "61" + c.substring(2)) ?: continue
+                val (pan, _) = decodeAtf(c, b)
+                if (pan != null && sane(pan)) {
+                    atfHeader = h
+                    atfCmd = c
+                    break
+                }
+            }
+            if (atfCmd == null) {
+                atfUnavailable = true
+                return d0.copy(atfAvailable = false)
+            }
+        }
+        val c = atfCmd ?: return d0
+        val b = Elm.replyBytes(withHeader(l, atfHeader ?: "7E1", c), "61" + c.substring(2)) ?: return d0
+        val (pan, tc) = decodeAtf(c, b)
+        return d0.copy(
+            atfAvailable = true,
+            atfPan = pan?.takeIf { sane(it) } ?: d0.atfPan,
+            atfConverter = tc?.takeIf { sane(it) } ?: d0.atfConverter,
+        )
+    }
+
+    private fun decodeAtf(cmd: String, b: IntArray): Pair<Double?, Double?> = if (cmd == "2182") {
+        Pair(
+            if (b.size >= 2) (b[0] * 256 + b[1]) / 256.0 - 40 else null,
+            if (b.size >= 4) (b[2] * 256 + b[3]) / 256.0 - 40 else null,
+        )
+    } else {
+        Pair(
+            if (b.size >= 5) b[4] - 40.0 else null,
+            if (b.size >= 7) b[6] - 40.0 else null,
+        )
+    }
+
+    /**
+     * Asks the engine (7E0), gearbox (7E1), brakes/stability (7B0) and instrument cluster (7C0)
+     * computers for every Toyota mode-21 data group, and lists the ones that answer.
+     * The results show which extra readings (like 4WD status) this car can give.
+     */
+    private fun toyotaScan(l: ObdLink, cb: (String, Boolean) -> Unit) {
+        val out = StringBuilder()
+        val ecus = listOf("7E0" to "Engine", "7E1" to "Gearbox", "7B0" to "Brakes and 4WD stability", "7C0" to "Instrument cluster")
+        try {
+            l.send("ATST32", 1000) // shorter wait for silent groups
+            for ((h, name) in ecus) {
+                l.send("ATSH$h", 1000)
+                var found = 0
+                for (pid in 1..0xFF) {
+                    if (!running) return
+                    val hex = String.format("%02X", pid)
+                    if (pid % 16 == 1) cb("Checking $name… ($hex of FF)\n\n$out", false)
+                    val b = Elm.replyBytes(l.send("21$hex", 800), "61$hex") ?: continue
+                    found++
+                    out.append(h).append(" 21").append(hex).append(": ")
+                        .append(b.joinToString(" ") { String.format("%02X", it) }).append('\n')
+                }
+                if (found == 0) out.append("$h ($name): no answer\n")
+            }
+        } catch (e: Exception) {
+            out.append("Stopped: ${e.message}\n")
+        } finally {
+            try { l.send("ATSH7DF", 1000); l.send("ATST00", 1000) } catch (_: Exception) {}
+        }
+        cb(out.toString(), true)
     }
 }

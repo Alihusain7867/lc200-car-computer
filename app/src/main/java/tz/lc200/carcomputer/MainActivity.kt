@@ -15,8 +15,8 @@ import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.hardware.Sensor
 import android.hardware.SensorManager
 import android.location.Location
 import android.location.LocationListener
@@ -25,11 +25,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.speech.tts.TextToSpeech
-import android.text.Editable
 import android.text.InputType
-import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -37,12 +37,12 @@ import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.ListView
+import android.widget.ScrollView
 import android.widget.TextView
-import org.maplibre.android.MapLibre
-import org.maplibre.android.maps.MapView
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -53,9 +53,10 @@ class MainActivity : Activity() {
         /** The open dashboard, so the charger watcher can tell it when the car turns off or on. */
         @Volatile var current: MainActivity? = null
         private const val REQ_PERMS = 1
-        private const val REQ_MAP = 11
         private const val REQ_PLACES = 12
+        private const val REQ_MODEL = 13
         private const val UPDATE_CHECK_MS = 6 * 3600_000L
+        private val TABS = listOf("Engine", "Fuel", "Trip", "Car")
     }
 
     private val ui = Handler(Looper.getMainLooper())
@@ -63,42 +64,43 @@ class MainActivity : Activity() {
 
     // Screen parts
     private lateinit var root: FrameLayout
-    private lateinit var panel: LinearLayout
+    private lateinit var leftCol: LinearLayout
+    private lateinit var rightCol: LinearLayout
+    private lateinit var centre: FrameLayout
     private lateinit var gauge: GaugeView
-    private lateinit var tileCoolant: TileView
-    private lateinit var tileBattery: TileView
-    private lateinit var tileFuel: TileView
+    private lateinit var tileFuelLevel: TileView
     private lateinit var tileRange: TileView
+    private val tiles = ArrayList<TileView>()
+    private val tabViews = ArrayList<TextView>()
+    private var tab = 0
     private lateinit var alertView: AlertBannerView
-    private lateinit var tvNoMap: TextView
-    private lateinit var destCard: LinearLayout
-    private lateinit var destName: TextView
-    private lateinit var destInfo: TextView
-    private lateinit var destClear: TextView
-    private lateinit var fabs: LinearLayout
-    private lateinit var fabsTop: LinearLayout
-    private lateinit var zoomPill: ZoomPillView
     private lateinit var btnMenu: RoundButton
-    private lateinit var btnSearch: RoundButton
-    private lateinit var btnRecenter: RoundButton
-    private lateinit var btnBump: RoundButton
+    private lateinit var tvGear: TextView
+    private lateinit var tvRange: TextView
+    private lateinit var tvHeading: TextView
+    private lateinit var tvPitch: TextView
+    private lateinit var tvRoll: TextView
+    private lateinit var tvCredit: TextView
+    private lateinit var tvLevelHint: TextView
     private var cutLeft = 0
     private var cutRight = 0
 
-    // Map
-    private lateinit var mapView: MapView
-    private lateinit var navMap: NavMap
-    private var lastMarkerCenter: Location? = null
+    // 3D car
+    private var scene: CarScene? = null
+    private lateinit var surface: SurfaceView
 
     // Voice
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
     // Data
-    private lateinit var bumps: BumpStore
     private lateinit var places: PlaceStore
     private lateinit var fuel: FuelTracker
     private lateinit var alerts: AlertEngine
+    private lateinit var tripStats: TripStats
+    private lateinit var history: TripHistory
+    private lateinit var drive: DriveEstimator
+    private lateinit var attitude: Attitude
     private var trip: TripLog? = null
     private lateinit var updater: Updater
     private var lastUpdateCheck = 0L
@@ -111,83 +113,22 @@ class MainActivity : Activity() {
     private var gpsSpeedKmh = 0.0
     private var gpsStarted = false
     private var lastGpsFix = 0L
-    @Volatile private var satsUsed = 0
-    @Volatile private var satsSeen = 0
-    private var gnssCallback: Any? = null
     private var autoConnectTried = false
-
-    // Destination
-    private var destLat: Double? = null
-    private var destLon: Double? = null
-    private var destLabel = ""
-
     private var sensorManager: SensorManager? = null
-    private var compassHeading: Double? = null
-    private var compassX = 0.0
-    private var compassY = 0.0
-
-    /** Phone compass: which way the car points, from the rotation sensor. Works upright or flat. */
-    private val compass = object : android.hardware.SensorEventListener {
-        private val r = FloatArray(9)
-        override fun onSensorChanged(e: android.hardware.SensorEvent) {
-            SensorManager.getRotationMatrixFromVector(r, e.values)
-            // World axes: x = east, y = north, z = up. Column k of r is device axis k in world coordinates.
-            val backZ = -r[8]
-            val (vx, vy) = if (kotlin.math.abs(backZ) < 0.75) {
-                // Phone standing up on the dash: the back of the phone points forward.
-                Pair(-r[2].toDouble(), -r[5].toDouble())
-            } else {
-                // Phone lying flat: the top of the screen points forward.
-                @Suppress("DEPRECATION")
-                val rot = windowManager.defaultDisplay.rotation
-                when (rot) {
-                    android.view.Surface.ROTATION_90 -> Pair(r[0].toDouble(), r[3].toDouble())
-                    android.view.Surface.ROTATION_270 -> Pair(-r[0].toDouble(), -r[3].toDouble())
-                    android.view.Surface.ROTATION_180 -> Pair(-r[1].toDouble(), -r[4].toDouble())
-                    else -> Pair(r[1].toDouble(), r[4].toDouble())
-                }
-            }
-            val len = kotlin.math.sqrt(vx * vx + vy * vy)
-            if (len < 0.2) return
-            // Smooth it so the arrow doesn't jitter
-            compassX = compassX * 0.85 + vx / len * 0.15
-            compassY = compassY * 0.85 + vy / len * 0.15
-            val h = (Math.toDegrees(kotlin.math.atan2(compassX, compassY)) + 360) % 360
-            compassHeading = h
-            if (!movingWithGps()) navMap.turnTo(h)
-        }
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-    }
-
-    /** True when GPS gives a fresh direction of travel (moving faster than ~10 km/h). */
-    private fun movingWithGps(): Boolean =
-        System.currentTimeMillis() - lastGpsFix < 3000 && gpsSpeedKmh > 10
-    private val detector = BumpDetector { severity -> ui.post { onBumpHit(severity) } }
 
     private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
-    private fun mapFile() = File(filesDir, "tanzania.pmtiles")
-
-    /** True if [f] starts like a PMTiles map (the 3D map), not the old tanzania.map. */
-    private fun isPmtiles(f: File): Boolean = try {
-        f.inputStream().use { val b = ByteArray(7); it.read(b) == 7 && String(b, Charsets.US_ASCII) == "PMTiles" }
-    } catch (_: Exception) { false }
+    private fun customModel() = File(filesDir, "custom_car.glb")
 
     // ---------- Lifecycle ----------
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        MapLibre.getInstance(this)
-        // Keep the map engine's warnings and errors so Map check can show them.
-        org.maplibre.android.log.Logger.setLoggerDefinition(MapLog)
-        org.maplibre.android.log.Logger.setVerbosity(org.maplibre.android.log.Logger.WARN)
         if (Build.VERSION.SDK_INT >= 28) {
-            // Draw into the camera-hole strip too, so the edge of the screen isn't left empty.
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        // When the car turns on, light up the screen and show over the lock screen.
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
             setTurnScreenOn(true)
@@ -196,51 +137,19 @@ class MainActivity : Activity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
         }
         current = this
-        setContentView(R.layout.activity_main)
-        goFullScreen()
         prefs = getSharedPreferences("lc200", Context.MODE_PRIVATE)
         Pal.setNight(isNightNow())
+        buildScreen()
+        goFullScreen()
 
-        root = findViewById(R.id.root)
-        panel = findViewById(R.id.panel)
-        gauge = findViewById(R.id.gauge)
-        tileCoolant = findViewById<TileView>(R.id.tileCoolant).apply { label = "Coolant" }
-        tileBattery = findViewById<TileView>(R.id.tileBattery).apply { label = "Battery" }
-        tileFuel = findViewById<TileView>(R.id.tileFuel).apply { label = "Fuel now" }
-        tileRange = findViewById<TileView>(R.id.tileRange).apply { label = "Range" }
-        alertView = findViewById(R.id.alert)
-        tvNoMap = findViewById(R.id.noMap)
-        destCard = findViewById(R.id.destCard)
-        destName = findViewById(R.id.destName)
-        destInfo = findViewById(R.id.destInfo)
-        destClear = findViewById(R.id.destClear)
-        fabs = findViewById(R.id.fabs)
-        fabsTop = findViewById(R.id.fabsTop)
-        zoomPill = findViewById(R.id.zoomPill)
-        btnMenu = findViewById<RoundButton>(R.id.btnMenu).apply { icon = RoundButton.Icon.MENU }
-        btnSearch = findViewById<RoundButton>(R.id.btnSearch).apply { icon = RoundButton.Icon.SEARCH }
-        btnRecenter = findViewById<RoundButton>(R.id.btnRecenter).apply { icon = RoundButton.Icon.RECENTER }
-        btnBump = findViewById<RoundButton>(R.id.btnBump).apply { icon = RoundButton.Icon.BUMP; primary = true }
-
-        // Map
-        mapView = MapView(this)
-        mapView.onCreate(savedInstanceState)
-        findViewById<FrameLayout>(R.id.mapContainer).addView(
-            mapView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        )
-        navMap = NavMap(mapView)
-        navMap.northUp = prefs.getBoolean("northUp", false)
-        navMap.onFollowChanged = { following -> btnRecenter.visibility = if (following) View.GONE else View.VISIBLE }
-        navMap.onError = { msg -> flash("Map problem, ${msg.take(80)}") }
-        val goodMap = mapFile().exists() && isPmtiles(mapFile())
-        navMap.start(mapFile().takeIf { goodMap }, Pal.night)
-        if (mapFile().exists() && !goodMap) tvNoMap.text = "The loaded map is the old kind.\nOpen the menu, Setup, and load tanzania.pmtiles"
-        tvNoMap.visibility = if (goodMap) View.GONE else View.VISIBLE
-
-        bumps = BumpStore(File(filesDir, "bumps.csv"))
         places = PlaceStore(File(filesDir, "places.csv"))
         fuel = FuelTracker(prefs)
         alerts = AlertEngine { text, level -> say(text, level) }
+        history = TripHistory(File(filesDir, "trips.jsonl"))
+        tripStats = TripStats(prefs, history)
+        drive = DriveEstimator(prefs)
+        @Suppress("DEPRECATION")
+        attitude = Attitude(prefs) { windowManager.defaultDisplay.rotation }
         trip = try { TripLog(File(getExternalFilesDir(null) ?: filesDir, "trips")) } catch (_: Exception) { null }
         updater = Updater(this)
 
@@ -251,14 +160,109 @@ class MainActivity : Activity() {
             }
         }
 
-        btnMenu.setOnClickListener { menuDialog() }
-        btnSearch.setOnClickListener { searchDialog() }
-        zoomPill.onZoom = { d -> navMap.zoomBy(d) }
-        btnRecenter.setOnClickListener { navMap.recenter() }
-        btnBump.setOnClickListener { markBumpManually() }
-        destCard.setOnClickListener { navMap.overview() }
-        destClear.setOnClickListener { setDestination(null, null, "") }
+        startScene()
 
+        val filter = IntentFilter(Updater.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(installReceiver, filter, Context.RECEIVER_EXPORTED)
+        else registerReceiver(installReceiver, filter)
+
+        askPermissions()
+        ui.post(tick)
+        if (CarPowerService.enabled(this)) CarPowerService.start(this)
+        ui.postDelayed({ checkStartWithCarSetup() }, 4000)
+    }
+
+    // ---------- Screen ----------
+
+    private fun text(sizeSp: Float, bold: Boolean = false): TextView = TextView(this).apply {
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        typeface = if (bold) Pal.condensedBold else Pal.condensed
+        setTextColor(Pal.TEXT)
+    }
+
+    private fun chip(t: TextView) {
+        t.background = GradientDrawable().apply {
+            setColor(Pal.PANEL)
+            cornerRadius = dp(14f).toFloat()
+        }
+        t.setPadding(dp(12f), dp(5f), dp(12f), dp(5f))
+    }
+
+    /** Landscape: speed and fuel on the left, the 3D car in the middle, readings on the right. */
+    private fun buildScreen() {
+        root = FrameLayout(this)
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        root.addView(row, FrameLayout.LayoutParams(-1, -1))
+
+        // Left: speed gauge, fuel level and range
+        leftCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        gauge = GaugeView(this)
+        leftCol.addView(gauge, LinearLayout.LayoutParams(-1, 0, 1f))
+        val fuelRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tileFuelLevel = TileView(this).apply { label = "Fuel left" }
+        tileRange = TileView(this).apply { label = "Range" }
+        fuelRow.addView(tileFuelLevel, LinearLayout.LayoutParams(0, -1, 1f).apply { marginEnd = dp(6f) })
+        fuelRow.addView(tileRange, LinearLayout.LayoutParams(0, -1, 1f))
+        leftCol.addView(fuelRow, LinearLayout.LayoutParams(-1, dp(62f)))
+        row.addView(leftCol, LinearLayout.LayoutParams(0, -1, 0.27f))
+
+        // Middle: the 3D car with its angle, gear and heading
+        centre = FrameLayout(this)
+        surface = SurfaceView(this)
+        centre.addView(surface, FrameLayout.LayoutParams(-1, -1))
+        tvGear = text(20f, true).also { chip(it) }
+        tvRange = text(14f).also { chip(it) }
+        val topLeft = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(tvGear)
+            addView(tvRange, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6f); gravity = Gravity.CENTER_VERTICAL })
+        }
+        centre.addView(topLeft, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(8f), dp(10f), 0, 0) })
+        tvHeading = text(14f).also { chip(it) }
+        centre.addView(tvHeading, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(12f), dp(8f), 0) })
+        tvPitch = text(17f, true).also { chip(it) }
+        tvRoll = text(17f, true).also { chip(it) }
+        centre.addView(tvPitch, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(8f), 0, 0, dp(22f)) })
+        centre.addView(tvRoll, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8f), dp(22f)) })
+        tvCredit = text(9f)
+        centre.addView(tvCredit, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(4f) })
+        tvLevelHint = text(12f).also { chip(it) }
+        tvLevelHint.text = "Parked on flat ground? Menu, Set level"
+        centre.addView(tvLevelHint, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(58f) })
+        row.addView(centre, LinearLayout.LayoutParams(0, -1, 0.39f))
+
+        // Right: tabs and eight reading tiles
+        rightCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        TABS.forEachIndexed { i, name ->
+            val t = text(14f, true)
+            t.text = name
+            t.gravity = Gravity.CENTER
+            t.setPadding(0, dp(8f), 0, dp(8f))
+            t.setOnClickListener { tab = i; prefs.edit().putInt("tab", i).apply(); styleTabs(); onTick() }
+            tabViews.add(t)
+            tabRow.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        btnMenu = RoundButton(this).apply { icon = RoundButton.Icon.MENU }
+        tabRow.addView(btnMenu, LinearLayout.LayoutParams(dp(44f), dp(44f)).apply { marginStart = dp(4f) })
+        rightCol.addView(tabRow, LinearLayout.LayoutParams(-1, -2))
+        for (r in 0 until 4) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (c in 0 until 2) {
+                val t = TileView(this)
+                tiles.add(t)
+                line.addView(t, LinearLayout.LayoutParams(0, -1, 1f).apply { if (c == 0) marginEnd = dp(6f) })
+            }
+            rightCol.addView(line, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6f) })
+        }
+        row.addView(rightCol, LinearLayout.LayoutParams(0, -1, 0.34f))
+
+        alertView = AlertBannerView(this)
+        root.addView(alertView, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+
+        setContentView(root)
+        tab = prefs.getInt("tab", 0).coerceIn(0, TABS.size - 1)
+        btnMenu.setOnClickListener { menuDialog() }
         root.setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= 28) {
                 val c = insets.displayCutout
@@ -270,20 +274,81 @@ class MainActivity : Activity() {
         }
         root.post { positionChrome() }
         applyTheme()
+    }
 
-        // Restore a saved destination
-        val dLat = prefs.getFloat("destLat", Float.NaN)
-        val dLon = prefs.getFloat("destLon", Float.NaN)
-        if (!dLat.isNaN() && !dLon.isNaN()) setDestination(dLat.toDouble(), dLon.toDouble(), prefs.getString("destName", "") ?: "", false)
+    private fun positionChrome() {
+        leftCol.setPadding(dp(10f) + cutLeft, dp(4f), dp(6f), dp(10f))
+        rightCol.setPadding(dp(6f), dp(2f), dp(10f) + cutRight, dp(10f))
+        val w = if (root.width > 0) root.width else resources.displayMetrics.widthPixels
+        alertView.layoutParams = (alertView.layoutParams as FrameLayout.LayoutParams).apply {
+            setMargins((w * 0.24).toInt(), dp(56f), (w * 0.30).toInt(), 0)
+        }
+        root.requestLayout()
+    }
 
-        val filter = IntentFilter(Updater.ACTION_STATUS)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(installReceiver, filter, Context.RECEIVER_EXPORTED)
-        else registerReceiver(installReceiver, filter)
+    private fun styleTabs() {
+        tabViews.forEachIndexed { i, t ->
+            t.setTextColor(if (i == tab) Pal.ACCENT else Pal.MUTED)
+            t.background = if (i == tab) GradientDrawable().apply {
+                setColor(Pal.TILE)
+                cornerRadius = dp(10f).toFloat()
+            } else null
+        }
+    }
 
-        askPermissions()
-        ui.post(tick)
-        if (CarPowerService.enabled(this)) CarPowerService.start(this)
-        ui.postDelayed({ checkStartWithCarSetup() }, 4000)
+    private fun isNightNow(): Boolean {
+        // Tanzania is near the equator: sunrise about 6:30, sunset about 18:45 all year.
+        val c = Calendar.getInstance()
+        val minutes = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+        return minutes < 6 * 60 + 30 || minutes >= 18 * 60 + 45
+    }
+
+    private fun applyTheme() {
+        root.setBackgroundColor(Pal.BG)
+        leftCol.background = GradientDrawable().apply {
+            setColor(Pal.PANEL)
+            val r = dp(26f).toFloat()
+            cornerRadii = floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
+        }
+        for (t in listOf(tvGear, tvRange, tvHeading, tvPitch, tvRoll, tvLevelHint)) {
+            chip(t)
+            t.setTextColor(Pal.STRONG)
+        }
+        tvLevelHint.setTextColor(Pal.CAUTION)
+        tvCredit.setTextColor(Pal.MUTED)
+        styleTabs()
+        (listOf<View>(gauge, tileFuelLevel, tileRange, alertView, btnMenu) + tiles).forEach { it.invalidate() }
+        scene?.setBackground(Color.red(Pal.BG) / 255f, Color.green(Pal.BG) / 255f, Color.blue(Pal.BG) / 255f)
+    }
+
+    // ---------- 3D car ----------
+
+    private fun startScene() {
+        try {
+            val s = CarScene(this, surface)
+            scene = s
+            loadCarModel()
+            applyTheme()
+        } catch (e: Throwable) {
+            tvCredit.text = "3D view unavailable: ${e.message?.take(60)}"
+        }
+    }
+
+    private fun loadCarModel() {
+        val s = scene ?: return
+        s.yawFix = prefs.getFloat("modelYaw", 0f)
+        s.standUp = prefs.getBoolean("modelStandUp", false)
+        val custom = customModel().takeIf { it.exists() }
+        val credit = try {
+            s.load(custom)
+        } catch (e: Throwable) {
+            flash("Couldn't load that car model, ${e.message?.take(60)}")
+            customModel().delete()
+            s.load(null)
+        }
+        tvCredit.text = if (custom != null) prefs.getString("modelCredit", "") ?: "" else credit
+        val colour = CarScene.COLOURS[prefs.getString("bodyColour", "White pearl")] ?: CarScene.COLOURS.values.first()
+        s.setBodyColour(colour)
     }
 
     // ---------- Start and stop with the car ----------
@@ -318,6 +383,7 @@ class MainActivity : Activity() {
         obd?.stop()
         obd = null
         fuel.save()
+        tripStats.finish()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         finishAndRemoveTask()
     }
@@ -331,9 +397,9 @@ class MainActivity : Activity() {
     private fun checkStartWithCarSetup(force: Boolean = false) {
         if (!CarPowerService.enabled(this)) return
         if (!force && prefs.getBoolean("askedStartWithCar", false)) return
-        val needOverlay = Build.VERSION.SDK_INT >= 23 && !android.provider.Settings.canDrawOverlays(this)
+        val needOverlay = !android.provider.Settings.canDrawOverlays(this)
         val pm = getSystemService(android.os.PowerManager::class.java)
-        val needBattery = Build.VERSION.SDK_INT >= 23 && pm != null && !pm.isIgnoringBatteryOptimizations(packageName)
+        val needBattery = pm != null && !pm.isIgnoringBatteryOptimizations(packageName)
         if (!needOverlay && !needBattery) return
         prefs.edit().putBoolean("askedStartWithCar", true).apply()
         AlertDialog.Builder(this)
@@ -358,35 +424,32 @@ class MainActivity : Activity() {
             .show()
     }
 
-    override fun onStart() { super.onStart(); mapView.onStart() }
     override fun onResume() {
         super.onResume()
-        mapView.onResume()
         goFullScreen()
+        scene?.resume()
         if (!gpsStarted && granted(Manifest.permission.ACCESS_FINE_LOCATION)) startGps()
         if (obd == null && hasBtPerms()) autoConnect()
     }
-    override fun onPause() { mapView.onPause(); super.onPause() }
-    override fun onStop() { mapView.onStop(); super.onStop() }
-    override fun onLowMemory() { super.onLowMemory(); mapView.onLowMemory() }
-    override fun onSaveInstanceState(outState: Bundle) { super.onSaveInstanceState(outState); mapView.onSaveInstanceState(outState) }
+
+    override fun onPause() {
+        scene?.pause()
+        tripStats.save()
+        super.onPause()
+    }
 
     override fun onDestroy() {
         if (current === this) current = null
         ui.removeCallbacksAndMessages(null)
         try { unregisterReceiver(installReceiver) } catch (_: Exception) {}
         obd?.stop()
-        sensorManager?.unregisterListener(detector)
-        sensorManager?.unregisterListener(compass)
-        if (gpsStarted) getSystemService(LocationManager::class.java)?.let { lm ->
-            lm.removeUpdates(gpsListener)
-            lm.removeUpdates(roughListener)
-            if (Build.VERSION.SDK_INT >= 24) (gnssCallback as? android.location.GnssStatus.Callback)?.let { lm.unregisterGnssStatusCallback(it) }
-        }
+        sensorManager?.let { attitude.unregister(it) }
+        if (gpsStarted) getSystemService(LocationManager::class.java)?.removeUpdates(gpsListener)
         trip?.close()
         fuel.save()
+        tripStats.save()
         tts?.shutdown()
-        mapView.onDestroy()
+        scene?.destroy()
         super.onDestroy()
     }
 
@@ -403,61 +466,6 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) goFullScreen()
-    }
-
-    // ---------- Layout and theme ----------
-
-    /** Size the side panel (about a third of the screen) and keep everything clear of the camera hole. */
-    private fun positionChrome() {
-        val w = if (root.width > 0) root.width else resources.displayMetrics.widthPixels
-        val panelW = (w * 0.36).toInt()
-        panel.layoutParams = (panel.layoutParams as FrameLayout.LayoutParams).apply { width = panelW + cutLeft }
-        panel.setPadding(dp(14f) + cutLeft, dp(4f), dp(12f), dp(10f))
-
-        val left = panelW + cutLeft + dp(14f)
-        val rightGap = dp(82f) + cutRight
-        alertView.layoutParams = (alertView.layoutParams as FrameLayout.LayoutParams).apply {
-            setMargins(left, dp(12f), rightGap, 0)
-        }
-        destCard.layoutParams = (destCard.layoutParams as FrameLayout.LayoutParams).apply {
-            setMargins(left, 0, rightGap, dp(14f))
-        }
-        for (v in listOf<View>(fabs, fabsTop, zoomPill)) {
-            v.layoutParams = (v.layoutParams as FrameLayout.LayoutParams).apply { marginEnd = dp(16f) + cutRight }
-        }
-        tvNoMap.layoutParams = (tvNoMap.layoutParams as FrameLayout.LayoutParams).apply {
-            marginStart = panelW + cutLeft
-        }
-        navMap.leftInset = panelW + cutLeft
-        navMap.setAttributionMargins(left, dp(6f), rightGap)
-        root.requestLayout()
-    }
-
-    private fun isNightNow(): Boolean {
-        // Tanzania is near the equator: sunrise about 6:30, sunset about 18:45 all year.
-        val c = Calendar.getInstance()
-        val minutes = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
-        return minutes < 6 * 60 + 30 || minutes >= 18 * 60 + 45
-    }
-
-    private fun applyTheme() {
-        root.setBackgroundColor(Pal.BG)
-        val r = dp(30f).toFloat()
-        panel.background = GradientDrawable().apply {
-            setColor(Pal.PANEL)
-            cornerRadii = floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
-        }
-        destCard.background = GradientDrawable().apply {
-            setColor(Pal.PANEL)
-            cornerRadius = dp(18f).toFloat()
-        }
-        destName.setTextColor(Pal.STRONG)
-        destInfo.setTextColor(Pal.MUTED)
-        destClear.setTextColor(Pal.MUTED)
-        tvNoMap.setTextColor(Pal.MUTED)
-        listOf<View>(gauge, tileCoolant, tileBattery, tileFuel, tileRange, alertView,
-            btnMenu, btnSearch, zoomPill, btnRecenter, btnBump).forEach { it.invalidate() }
-        navMap.setNight(Pal.night)
     }
 
     // ---------- Permissions ----------
@@ -487,20 +495,16 @@ class MainActivity : Activity() {
     }
 
     private fun onPermsReady() {
-        if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) {
-            startGps()
-        } else {
-            AlertDialog.Builder(this)
-                .setTitle("Precise location is off")
-                .setMessage("Satellite GPS needs precise location. Tap Open settings, then Permissions, Location, and switch on Use precise location.")
-                .setPositiveButton("Open settings") { _, _ ->
-                    startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
-                }
-                .setNegativeButton("Later", null)
-                .show()
-        }
+        if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) startGps()
         startSensors()
         if (hasBtPerms()) autoConnect()
+    }
+
+    private fun startSensors() {
+        if (sensorManager != null) return
+        val sm = getSystemService(SensorManager::class.java) ?: return
+        attitude.register(sm)
+        sensorManager = sm
     }
 
     // ---------- Once-a-second update ----------
@@ -513,9 +517,28 @@ class MainActivity : Activity() {
     }
 
     private var lastThemeCheck = 0L
+    private var lastTickT = 0L
+
+    private data class Reading(val label: String, val value: String, val unit: String, val state: Int, val bar: Float? = null)
+
+    private fun f0(v: Double?) = v?.roundToInt()?.toString() ?: "--"
+    private fun f1(v: Double?) = v?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
+
+    private fun tempState(v: Double?, warn: Double, bad: Double) = when {
+        v == null -> Pal.MUTED; v >= bad -> Pal.URGENT; v >= warn -> Pal.CAUTION; else -> Pal.OK
+    }
+
+    private fun duration(s: Double): String {
+        val m = (s / 60).toInt()
+        return if (m < 60) "$m min" else "${m / 60} h ${m % 60} min"
+    }
+
+    private fun lph(d: ObdData): Double? = d.fuelRate ?: d.maf?.let { FuelTracker.mafToLph(it) }
 
     private fun onTick() {
         val now = System.currentTimeMillis()
+        val dt = if (lastTickT == 0L) 1.0 else ((now - lastTickT) / 1000.0).coerceIn(0.2, 3.0)
+        lastTickT = now
         if (now - lastThemeCheck > 60_000) {
             lastThemeCheck = now
             val night = isNightNow()
@@ -534,62 +557,157 @@ class MainActivity : Activity() {
 
         val d = obdData
         val speedKmh = d.speed?.toDouble() ?: gpsSpeedKmh
-        val gpsOk = System.currentTimeMillis() - lastGpsFix < 5_000
+        val gpsOk = now - lastGpsFix < 5_000
+        attitude.speedMps = speedKmh / 3.6
         val obdText = when {
             d.connected -> "iCar connected"
             d.status.contains("connecting") -> "iCar connecting"
             else -> "iCar not connected"
         }
-        val gpsText = when {
-            gpsOk -> "   GPS locked"
-            lastLoc != null -> "   GPS approximate ($satsUsed/$satsSeen sat)"
-            else -> "   GPS searching ($satsUsed/$satsSeen sat)"
-        }
-        gauge.update(speedKmh.toFloat(), d.rpm, obdText + gpsText, d.connected && gpsOk)
+        gauge.update(speedKmh.toFloat(), d.rpm, obdText + if (gpsOk) "   GPS locked" else "   GPS searching", d.connected)
 
-        val cool = d.coolant
-        tileCoolant.set(
-            cool?.toString() ?: "--", "°C",
-            when { cool == null -> Pal.MUTED; cool >= 105 -> Pal.URGENT; cool >= 98 -> Pal.CAUTION; else -> Pal.OK },
-            cool?.let { ((it - 60) / 55f) },
+        // Fuel
+        val rate = lph(d)
+        if (d.connected) fuel.update(rate, speedKmh, dt)
+        val level = d.fuelLevel
+        val litres = fuel.litresLeft(level)
+        tileFuelLevel.set(
+            if (level != null) "${level.roundToInt()}%" else f0(litres),
+            if (level != null) "${litres.roundToInt()} L" else "L (counted)",
+            when { litres < 12 -> Pal.URGENT; litres < 25 -> Pal.CAUTION; else -> Pal.OK },
+            (litres / fuel.tankL).toFloat(),
         )
+        val range = fuel.rangeKm(level)
+        tileRange.set(range.roundToInt().toString(), "km", when { range < 60 -> Pal.URGENT; range < 150 -> Pal.CAUTION; else -> Pal.OK })
 
-        val v = d.volts
+        // Gear and 4WD range
+        drive.update(d.rpm, d.speed, d.throttle)
+        val gearText = drive.gearText(d.rpm, d.speed)
+        tvGear.text = gearText
+        tvRange.text = drive.rangeText()
+        tvRange.setTextColor(if (drive.lowRange) Pal.CAUTION else Pal.STRONG)
+
+        // Car angle
+        val p = attitude.pitch
+        val r = attitude.roll
+        scene?.pitch = p.toFloat()
+        scene?.roll = r.toFloat()
+        tvPitch.text = when {
+            abs(p) < 1 -> "Level"
+            p > 0 -> "Nose up ${p.roundToInt()}°"
+            else -> "Nose down ${(-p).roundToInt()}°"
+        }
+        tvRoll.text = when {
+            abs(r) < 1 -> "Upright"
+            r > 0 -> "Left side down ${r.roundToInt()}°"
+            else -> "Right side down ${(-r).roundToInt()}°"
+        }
+        val tiltBad = abs(r) >= 30 || abs(p) >= 35
+        val tiltWarn = abs(r) >= 20 || abs(p) >= 25
+        val tiltColour = if (tiltBad) Pal.URGENT else if (tiltWarn) Pal.CAUTION else Pal.STRONG
+        tvPitch.setTextColor(if (abs(p) >= 35) Pal.URGENT else if (abs(p) >= 25) Pal.CAUTION else Pal.STRONG)
+        tvRoll.setTextColor(if (abs(r) >= 30) Pal.URGENT else if (abs(r) >= 20) Pal.CAUTION else Pal.STRONG)
+        if (tiltBad && speedKmh < 40) alerts.fire("tilt", "Steep angle. Take it slowly", 60_000, true)
+        else if (tiltColour == Pal.CAUTION && speedKmh < 40) alerts.fire("tiltw", "Car leaning ${maxOf(abs(r), abs(p)).roundToInt()} degrees", 120_000)
+        tvLevelHint.visibility = if (attitude.calibrated) View.GONE else View.VISIBLE
+
+        val loc = lastLoc
+        val h = heading
+        tvHeading.text = listOfNotNull(
+            h?.let { "${Geo.compass(it).replaceFirstChar { c -> c.uppercase() }} ${it.roundToInt()}°" },
+            loc?.takeIf { it.hasAltitude() }?.let { "${it.altitude.roundToInt()} m" },
+            d.ambient?.let { "Outside $it°C" },
+        ).joinToString("  ·  ").ifEmpty { "Waiting for GPS" }
+
+        // Trip
+        if (d.connected || gpsOk) tripStats.update(dt, speedKmh, d.rpm, rate, d.coolant, d.atfPan, p, r)
+
+        // Tiles for the open tab
+        val list = when (tab) {
+            0 -> engineReadings(d)
+            1 -> fuelReadings(d, rate, speedKmh)
+            2 -> tripReadings()
+            else -> carReadings(loc)
+        }
+        list.take(tiles.size).forEachIndexed { i, rd ->
+            tiles[i].label = rd.label
+            tiles[i].set(rd.value, rd.unit, rd.state, rd.bar)
+            tiles[i].invalidate()
+        }
+        for (i in list.size until tiles.size) { tiles[i].label = ""; tiles[i].set("", "", Pal.MUTED) }
+
+        alerts.checkEngine(d)
+        trip?.write(lastLoc, gpsSpeedKmh, d, rate, p, r, gearText)
+    }
+
+    private fun na(d: ObdData, pid: String) = if (d.connected && !d.has(pid)) "not given" else ""
+
+    private fun engineReadings(d: ObdData): List<Reading> {
         val running = (d.rpm ?: 0) > 500
-        val batState = when {
+        val v = d.volts
+        val bat = when {
             v == null -> Pal.MUTED
             running && v in 13.2..15.0 -> Pal.OK
             !running && v >= 12.2 -> Pal.OK
             v < 11.9 || v > 15.2 -> Pal.URGENT
             else -> Pal.CAUTION
         }
-        tileBattery.set(
-            v?.let { String.format(Locale.US, "%.1f", it) } ?: "--",
-            if (v == null) "V" else if (running) "V charging" else "V",
-            batState,
+        val atfUnit = if (d.atfAvailable == false) "not given" else "°C"
+        return listOf(
+            Reading("Coolant", f0(d.coolant?.toDouble()), "°C", tempState(d.coolant?.toDouble(), 98.0, 105.0), d.coolant?.let { (it - 60) / 55f }),
+            Reading("Gearbox oil", f0(d.atfPan), atfUnit, tempState(d.atfPan, 110.0, 125.0), d.atfPan?.let { ((it - 40) / 90).toFloat() }),
+            Reading("Torque converter", f0(d.atfConverter), atfUnit, tempState(d.atfConverter, 115.0, 130.0)),
+            Reading("Intake air", f0(d.iat?.toDouble()), "°C".takeIf { d.iat != null } ?: na(d, "0F").ifEmpty { "°C" }, tempState(d.iat?.toDouble(), 55.0, 70.0)),
+            Reading("Battery", f1(v), if (running) "V charging" else "V", bat),
+            Reading("Engine load", f0(d.load?.toDouble()), "%", if (d.load == null) Pal.MUTED else Pal.OK, d.load?.let { it / 100f }),
+            Reading("Throttle", f0(d.throttle?.toDouble()), "%", if (d.throttle == null) Pal.MUTED else Pal.OK, d.throttle?.let { it / 100f }),
+            if (d.oilTemp != null) Reading("Engine oil", f0(d.oilTemp.toDouble()), "°C", tempState(d.oilTemp.toDouble(), 120.0, 135.0))
+            else Reading("Ignition timing", f1(d.timing), "° advance", if (d.timing == null) Pal.MUTED else Pal.OK),
         )
+    }
 
-        val lph = d.maf?.let { FuelTracker.mafToLph(it) }
-        if (d.connected) fuel.update(lph, speedKmh, 1.0)
-        val nowFuel = fuel.nowText(lph, speedKmh).split(" ")
+    private fun fuelReadings(d: ObdData, rate: Double?, speedKmh: Double): List<Reading> {
         val trim = d.totalTrim()
-        val fuelState = when {
-            d.codes.isNotEmpty() -> Pal.URGENT
-            trim != null && abs(trim) > 15 -> Pal.CAUTION
-            lph != null -> Pal.OK
-            else -> Pal.MUTED
-        }
-        tileFuel.set(nowFuel[0], (nowFuel.getOrNull(1) ?: "") + (if (d.codes.isNotEmpty()) "  ${d.codes.size} fault" else ""), fuelState)
-
-        val range = fuel.rangeKm()
-        tileRange.set(
-            range.roundToInt().toString(), "km",
-            when { range < 60 -> Pal.URGENT; range < 150 -> Pal.CAUTION; else -> Pal.OK },
-            (range / (fuel.tankL / fuel.avgL100() * 100)).toFloat(),
+        val tl100 = tripStats.l100
+        return listOf(
+            Reading("Using now", fuel.nowText(rate, speedKmh).substringBefore(' '), fuel.nowText(rate, speedKmh).substringAfter(' ', ""), if (rate == null) Pal.MUTED else Pal.OK),
+            Reading("This trip", f1(tl100), "L/100km", if (tl100 == null) Pal.MUTED else Pal.OK),
+            Reading("Since fill-up", f1(fuel.avgL100()), "L/100km", Pal.OK),
+            Reading("Used this trip", f1(tripStats.fuelL), "L", Pal.OK),
+            Reading("Since fill-up", f0(fuel.kmSinceFill), "km, ${fuel.usedSinceFill.roundToInt()} L", Pal.OK),
+            Reading("Fuel gauge", d.fuelLevel?.let { "${it.roundToInt()}%" } ?: "--", if (d.fuelLevel == null && d.connected && !d.has("2F")) "not given" else "", if (d.fuelLevel == null) Pal.MUTED else Pal.OK, d.fuelLevel?.let { (it / 100).toFloat() }),
+            Reading("Fuel trim", trim?.let { String.format(Locale.US, "%+.0f", it) } ?: "--", "%", if (trim == null) Pal.MUTED else if (abs(trim) > 15) Pal.CAUTION else Pal.OK),
+            Reading("Airflow", f1(d.maf), "g/s", if (d.maf == null) Pal.MUTED else Pal.OK),
         )
+    }
 
-        alerts.checkEngine(d)
-        trip?.write(lastLoc, gpsSpeedKmh, d, lph)
+    private fun tripReadings(): List<Reading> {
+        val t = tripStats
+        return listOf(
+            Reading("Distance", f1(t.km), "km", Pal.OK),
+            Reading("Driving time", duration(t.driveS), "", Pal.OK),
+            Reading("Average speed", f0(t.avgSpeed), "km/h", Pal.OK),
+            Reading("Top speed", t.maxSpeed.toString(), "km/h", if (t.maxSpeed > 120) Pal.CAUTION else Pal.OK),
+            Reading("Idling", duration(t.idleS), "", if (t.idleS > 900) Pal.CAUTION else Pal.OK),
+            Reading("Highest coolant", if (t.maxCoolant > 0) t.maxCoolant.toString() else "--", "°C", tempState(t.maxCoolant.toDouble().takeIf { it > 0 }, 98.0, 105.0)),
+            Reading("Hottest gearbox", if (t.maxAtf > 0) t.maxAtf.roundToInt().toString() else "--", "°C", tempState(t.maxAtf.takeIf { it > 0 }, 110.0, 125.0)),
+            Reading("Highest RPM", if (t.maxRpm > 0) String.format(Locale.US, "%,d", t.maxRpm) else "--", "rpm", if (t.maxRpm > 5000) Pal.CAUTION else Pal.OK),
+        )
+    }
+
+    private fun carReadings(loc: Location?): List<Reading> {
+        val a = attitude
+        fun deg(v: Double) = "${abs(v).roundToInt()}°"
+        return listOf(
+            Reading("Nose", deg(a.pitch), if (a.pitch >= 0) "up" else "down", tempState(abs(a.pitch), 25.0, 35.0)),
+            Reading("Lean", deg(a.roll), if (a.roll >= 0) "left down" else "right down", tempState(abs(a.roll), 20.0, 30.0)),
+            Reading("Steepest this trip", deg(tripStats.maxPitch), if (tripStats.maxPitch >= 0) "up" else "down", Pal.OK),
+            Reading("Most lean this trip", deg(tripStats.maxRoll), if (tripStats.maxRoll >= 0) "left" else "right", Pal.OK),
+            Reading("Speeding up / braking", String.format(Locale.US, "%+.2f", a.gForward), "g", if (abs(a.gForward) > 0.5) Pal.CAUTION else Pal.OK),
+            Reading("Cornering", String.format(Locale.US, "%.2f", abs(a.gSide)), if (a.gSide >= 0) "g right" else "g left", if (abs(a.gSide) > 0.4) Pal.CAUTION else Pal.OK),
+            Reading("Altitude", loc?.takeIf { it.hasAltitude() }?.altitude?.roundToInt()?.toString() ?: "--", "m", if (loc == null) Pal.MUTED else Pal.OK),
+            Reading("Outside air", obdData.ambient?.toString() ?: "--", if (obdData.ambient == null && obdData.connected && !obdData.has("46")) "not given" else "°C", if (obdData.ambient == null) Pal.MUTED else Pal.OK),
+        )
     }
 
     // ---------- Alerts ----------
@@ -602,13 +720,11 @@ class MainActivity : Activity() {
     private fun iconFor(text: String): AlertBannerView.Icon {
         val t = text.lowercase()
         return when {
-            t.contains("rough") -> AlertBannerView.Icon.ROUGH
-            t.contains("bump") -> AlertBannerView.Icon.BUMP
-            t.contains("temperature") -> AlertBannerView.Icon.TEMP
-            t.contains("town") || t.contains("ahead") && !t.contains("school") -> AlertBannerView.Icon.TOWN
-            t.contains("school") -> AlertBannerView.Icon.SCHOOL
+            t.contains("temperature") || t.contains("hot") -> AlertBannerView.Icon.TEMP
+            t.contains("petrol") || t.contains("mosque") -> AlertBannerView.Icon.TOWN
             t.contains("battery") || t.contains("charging") || t.contains("voltage") -> AlertBannerView.Icon.BATTERY
             t.contains("engine") || t.contains("fault") -> AlertBannerView.Icon.ENGINE
+            t.contains("angle") || t.contains("leaning") -> AlertBannerView.Icon.ROUGH
             else -> AlertBannerView.Icon.INFO
         }
     }
@@ -622,14 +738,13 @@ class MainActivity : Activity() {
     private fun say(text: String, level: Int) {
         val (title, sub) = splitAlert(text)
         val color = when (level) { 2 -> Pal.URGENT; 1 -> Pal.CAUTION; else -> Pal.INFO }
-        val icon = if (level == 0 && !text.lowercase().contains("ahead")) AlertBannerView.Icon.INFO else iconFor(text)
-        alertView.show(title, sub, color, icon)
+        alertView.show(title, sub, color, iconFor(text))
         if (ttsReady) {
             tts?.speak(text, if (level == 2) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null, text.hashCode().toString())
         }
     }
 
-    // ---------- GPS ----------
+    // ---------- GPS (speed backup, heading, altitude, petrol and mosque notices) ----------
 
     private val gpsListener = object : LocationListener {
         override fun onLocationChanged(location: Location) {
@@ -637,84 +752,28 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Satellite GPS for driving, plus Wi-Fi/network position while the satellites lock. */
     @SuppressLint("MissingPermission")
     private fun startGps() {
         if (gpsStarted) return
         val lm = getSystemService(LocationManager::class.java) ?: return
-        if (Build.VERSION.SDK_INT >= 28 && !lm.isLocationEnabled) {
-            AlertDialog.Builder(this)
-                .setTitle("Location is switched off")
-                .setMessage("Turn on Location so the map can show where you are.")
-                .setPositiveButton("Open settings") { _, _ ->
-                    startActivity(Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS))
-                }
-                .setNegativeButton("Later", null)
-                .show()
-        }
         try {
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, gpsListener, Looper.getMainLooper())
             gpsStarted = true
         } catch (e: Exception) {
             flash("GPS error: ${e.message}")
         }
-        for (prov in listOf(LocationManager.NETWORK_PROVIDER, "fused")) {
-            try {
-                if (lm.allProviders.contains(prov)) lm.requestLocationUpdates(prov, 2000L, 0f, roughListener, Looper.getMainLooper())
-            } catch (_: Exception) {}
-        }
-        // Show where you were last, straight away
-        val last = listOf(LocationManager.GPS_PROVIDER, "fused", LocationManager.NETWORK_PROVIDER)
-            .mapNotNull { try { lm.getLastKnownLocation(it) } catch (_: Exception) { null } }
-            .maxByOrNull { it.time }
-        if (last != null && lastLoc == null) onRoughLocation(last)
-        if (Build.VERSION.SDK_INT >= 24) {
-            val cb = object : android.location.GnssStatus.Callback() {
-                override fun onSatelliteStatusChanged(status: android.location.GnssStatus) {
-                    var used = 0
-                    for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
-                    satsUsed = used
-                    satsSeen = status.satelliteCount
-                }
-            }
-            try {
-                lm.registerGnssStatusCallback(cb, ui)
-                gnssCallback = cb
-            } catch (_: Exception) {}
-        }
-    }
-
-    /** Approximate position (Wi-Fi, mobile network, last known), used only until satellite GPS locks. */
-    private val roughListener = object : LocationListener {
-        override fun onLocationChanged(location: Location) {
-            onRoughLocation(location)
-        }
-    }
-
-    private fun onRoughLocation(loc: Location) {
-        if (System.currentTimeMillis() - lastGpsFix < 10_000) return // satellite GPS is working: ignore
-        lastLoc = loc
-        navMap.update(loc.latitude, loc.longitude, compassHeading ?: heading, 0.0)
-        refreshMarkers(false)
-        updateDestination(loc)
     }
 
     private fun onLocation(loc: Location) {
         lastGpsFix = System.currentTimeMillis()
         lastLoc = loc
         gpsSpeedKmh = if (loc.hasSpeed()) loc.speed * 3.6 else 0.0
-        heading = if (loc.hasBearing() && loc.speed > 3) loc.bearing.toDouble() else (compassHeading ?: heading)
-        val speed = obdData.speed?.toDouble() ?: gpsSpeedKmh
-        navMap.update(loc.latitude, loc.longitude, heading, speed)
-        refreshMarkers(false)
-        checkAhead(loc, speed)
-        updateDestination(loc)
+        if (loc.hasBearing() && loc.speed > 3) heading = loc.bearing.toDouble()
+        checkAhead(loc, obdData.speed?.toDouble() ?: gpsSpeedKmh)
     }
 
-    private fun round50(d: Double) = ((d / 50).roundToInt() * 50).coerceAtLeast(50)
-
     private fun distanceWords(d: Double): String = when {
-        d < 1000 -> "${round50(d)} metres"
+        d < 1000 -> "${((d / 50).roundToInt() * 50).coerceAtLeast(50)} metres"
         d < 10_000 -> String.format(Locale.US, "%.1f kilometres", d / 1000)
         else -> "${(d / 1000).roundToInt()} kilometres"
     }
@@ -724,190 +783,14 @@ class MainActivity : Activity() {
     private fun checkAhead(loc: Location, speedKmh: Double) {
         val h = heading ?: return
         if (speedKmh < 15) return
-        val lat = loc.latitude
-        val lon = loc.longitude
-        val warnDist = (speedKmh / 3.6 * 8).coerceIn(100.0, 450.0)
-
-        // Bumps (always on)
-        val mine = bumps.nearestAhead(lat, lon, h, warnDist)
-        val mapped = places.nearestAhead("bump", lat, lon, h, warnDist)
-        if (mine != null && (mapped == null || mine.second <= mapped.second)) {
-            val what = if (mine.first.hits > 1) "Rough spot ahead" else "Bump ahead"
-            alerts.fire("b:" + mine.first.key(), "$what, ${round50(mine.second)} metres", 120_000, true)
-        } else if (mapped != null) {
-            alerts.fire("o:" + mapped.first.key(), "Speed bump ahead, ${round50(mapped.second)} metres", 120_000, true)
-        }
-
-        if (notifyOn("school")) places.nearestAhead("school", lat, lon, h, 300.0)?.let {
-            alerts.fire("s:" + it.first.key(), "School ahead. Watch for bumps and children", 300_000)
-        }
-
-        // Upcoming places (information)
-        if (notifyOn("town")) places.nearestAhead("town", lat, lon, h, 10_000.0, 15.0)?.let { (p, d) ->
-            if (d > 1500) alerts.fireInfo("t:" + p.key(), "${p.name.ifEmpty { "Town" }} ahead, ${distanceWords(d)}", 3_600_000)
-        }
-        if (notifyOn("fuel")) places.nearestAhead("fuel", lat, lon, h, 3000.0, 20.0)?.let { (p, d) ->
+        if (notifyOn("fuel")) places.nearestAhead("fuel", loc.latitude, loc.longitude, h, 3000.0, 20.0)?.let { (p, d) ->
             val name = if (p.name.isNotEmpty()) "${p.name}, " else ""
             alerts.fireInfo("f:" + p.key(), "Petrol station ahead, $name${distanceWords(d)}", 3_600_000)
         }
-        if (notifyOn("mosque")) places.nearestAhead("mosque", lat, lon, h, 1500.0, 25.0)?.let { (p, d) ->
+        if (notifyOn("mosque")) places.nearestAhead("mosque", loc.latitude, loc.longitude, h, 1500.0, 25.0)?.let { (p, d) ->
             val name = if (p.name.isNotEmpty()) "${p.name}, " else ""
             alerts.fireInfo("m:" + p.key(), "Mosque ahead, $name${distanceWords(d)}", 3_600_000)
         }
-
-        if (speedKmh > 55 && places.inTown(lat, lon)) {
-            alerts.fire("town", "Town area. Speed limit fifty", 90_000)
-        }
-    }
-
-    // ---------- Destination ----------
-
-    private fun setDestination(lat: Double?, lon: Double?, label: String, announce: Boolean = true) {
-        destLat = lat
-        destLon = lon
-        destLabel = label
-        navMap.setDestination(lat, lon)
-        if (lat == null || lon == null) {
-            prefs.edit().remove("destLat").remove("destLon").remove("destName").apply()
-            destCard.visibility = View.GONE
-            return
-        }
-        prefs.edit().putFloat("destLat", lat.toFloat()).putFloat("destLon", lon.toFloat()).putString("destName", label).apply()
-        destName.text = label.ifEmpty { "Destination" }
-        destCard.visibility = View.VISIBLE
-        lastLoc?.let { updateDestination(it) } ?: run { destInfo.text = "Waiting for GPS" }
-        if (announce) {
-            navMap.overview()
-            ui.postDelayed({ navMap.recenter() }, 8000)
-        }
-    }
-
-    private fun updateDestination(loc: Location) {
-        val la = destLat ?: return
-        val lo = destLon ?: return
-        val d = Geo.dist(loc.latitude, loc.longitude, la, lo)
-        if (d < 300) {
-            alerts.fireInfo("arrived", "You have arrived, ${destLabel.ifEmpty { "destination" }}", 600_000)
-            setDestination(null, null, "")
-            return
-        }
-        val dir = Geo.compass(Geo.bearing(loc.latitude, loc.longitude, la, lo))
-        val km = if (d < 10_000) String.format(Locale.US, "%.1f km", d / 1000) else "${(d / 1000).roundToInt()} km"
-        destInfo.text = "$km $dir, in a straight line"
-    }
-
-    private fun searchDialog() {
-        if (places.places.isEmpty()) {
-            flash("Load places.csv first. Menu, then Setup")
-            return
-        }
-        val input = EditText(this).apply {
-            hint = "Town, village, petrol station, mosque, or -6.80, 39.28"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-        }
-        val results = ArrayList<Place>()
-        val labels = ArrayList<String>()
-        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
-        val list = ListView(this).apply { this.adapter = adapter }
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20f), dp(8f), dp(20f), 0)
-            addView(input)
-            addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(230f)))
-        }
-        val typeName = mapOf("town" to "town", "village" to "village", "fuel" to "petrol station", "mosque" to "mosque", "school" to "school")
-        val coords = Regex("^\\s*(-?\\d+(?:\\.\\d+)?)\\s*,\\s*(-?\\d+(?:\\.\\d+)?)\\s*$")
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Where to?")
-            .setView(box)
-            .setNegativeButton("Cancel", null)
-            .create()
-        input.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                val q = s?.toString() ?: ""
-                results.clear()
-                labels.clear()
-                val m = coords.find(q)
-                if (m != null) {
-                    val la = m.groupValues[1].toDouble()
-                    val lo = m.groupValues[2].toDouble()
-                    results.add(Place("coords", la, lo, String.format(Locale.US, "%.5f, %.5f", la, lo)))
-                    labels.add("Go to these coordinates")
-                } else {
-                    val loc = lastLoc
-                    for (p in places.search(q, loc?.latitude, loc?.longitude)) {
-                        results.add(p)
-                        val dist = loc?.let { "  ·  ${(Geo.dist(it.latitude, it.longitude, p.lat, p.lon) / 1000).roundToInt()} km" } ?: ""
-                        labels.add("${p.name}  —  ${typeName[p.type] ?: p.type}$dist")
-                    }
-                }
-                adapter.notifyDataSetChanged()
-            }
-        })
-        list.setOnItemClickListener { _, _, pos, _ ->
-            val p = results[pos]
-            dialog.dismiss()
-            setDestination(p.lat, p.lon, p.name)
-        }
-        dialog.show()
-        input.requestFocus()
-    }
-
-    // ---------- Bumps ----------
-
-    private fun startSensors() {
-        if (sensorManager != null) return
-        val sm = getSystemService(SensorManager::class.java) ?: return
-        val acc = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
-        sm.registerListener(detector, acc, SensorManager.SENSOR_DELAY_GAME)
-        sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)?.let { sm.registerListener(compass, it, SensorManager.SENSOR_DELAY_UI) }
-        sensorManager = sm
-    }
-
-    private fun currentPosition(): Pair<Double, Double>? {
-        val loc = lastLoc ?: return null
-        val ageS = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1e9
-        if (ageS > 5) return null
-        val h = heading ?: return Pair(loc.latitude, loc.longitude)
-        val speedMps = (obdData.speed?.toDouble() ?: gpsSpeedKmh) / 3.6
-        return Geo.offset(loc.latitude, loc.longitude, h, speedMps * ageS)
-    }
-
-    private fun onBumpHit(severity: Double) {
-        val speed = obdData.speed?.toDouble() ?: gpsSpeedKmh
-        if (speed < 8) return
-        val pos = currentPosition() ?: return
-        val b = bumps.add(pos.first, pos.second, severity)
-        flash(if (b.hits > 1) "Bump logged, hit ${b.hits} times" else "Bump logged")
-        refreshMarkers(true)
-    }
-
-    private fun markBumpManually() {
-        val pos = currentPosition()
-        if (pos == null) {
-            flash("No GPS position yet")
-            return
-        }
-        bumps.add(pos.first, pos.second, 0.0)
-        flash("Bump marked here")
-        refreshMarkers(true)
-    }
-
-    /** Send nearby bumps (within 15 km) to the map. */
-    private fun refreshMarkers(force: Boolean) {
-        val loc = lastLoc ?: return
-        val prev = lastMarkerCenter
-        if (!force && prev != null && prev.distanceTo(loc) < 1000) return
-        lastMarkerCenter = loc
-        val lat = loc.latitude
-        val lon = loc.longitude
-        val mine = bumps.bumps.filter { Geo.dist(lat, lon, it.lat, it.lon) < 15_000 }.map { Pair(it.lat, it.lon) }
-        val mapped = places.places.filter {
-            it.type == "bump" && abs(it.lat - lat) < 0.15 && abs(it.lon - lon) < 0.15
-        }.map { Pair(it.lat, it.lon) }
-        navMap.setBumps(mine, mapped)
     }
 
     // ---------- Menu ----------
@@ -918,13 +801,13 @@ class MainActivity : Activity() {
         actions.add(Pair("Connect OBD (iCar Pro)") { pickObdDevice() })
         actions.add(Pair("Filled up: full tank") { fullTankDialog() })
         actions.add(Pair("Engine fault codes") { showCodes() })
-        actions.add(Pair("Show whole route (zoom out)") { navMap.overview() })
-        actions.add(Pair(if (navMap.northUp) "Map turns with the car" else "Keep north at the top") {
-            navMap.northUp = !navMap.northUp
-            prefs.edit().putBoolean("northUp", navMap.northUp).apply()
-            flash(if (navMap.northUp) "North stays at the top" else "Map turns with the car")
+        actions.add(Pair("Statistics and past trips") { statsDialog() })
+        actions.add(Pair("Set level (car parked on flat ground)") {
+            attitude.setLevel()
+            flash("Level set. Angles now read from here")
         })
-        actions.add(Pair("Notifications") { notificationsDialog() })
+        actions.add(Pair("3D car: model and colour") { modelDialog() })
+        actions.add(Pair("Notices: petrol stations and mosques") { notificationsDialog() })
         val withCar = CarPowerService.enabled(this)
         actions.add(Pair(if (withCar) "Start with the car: ON (tap to turn off)" else "Start with the car: OFF (tap to turn on)") {
             prefs.edit().putBoolean("startWithCar", !withCar).apply()
@@ -937,7 +820,7 @@ class MainActivity : Activity() {
                 flash("Start with the car is off")
             }
         })
-        actions.add(Pair("Setup: load map and places") { setupDialog() })
+        actions.add(Pair("Setup: places file and Toyota data scan") { setupDialog() })
         if (updater.available == 0) actions.add(Pair("Check for app update") {
             flash("Checking for updates")
             updater.check { v -> btnMenu.badge = true; say("App update ready. Open the menu to install version $v", 0) }
@@ -949,13 +832,91 @@ class MainActivity : Activity() {
     }
 
     private fun notificationsDialog() {
-        val keys = arrayOf("town", "fuel", "mosque", "school")
-        val names = arrayOf("Upcoming towns", "Petrol stations", "Mosques", "Schools")
+        val keys = arrayOf("fuel", "mosque")
+        val names = arrayOf("Petrol stations ahead", "Mosques ahead")
         val checked = keys.map { notifyOn(it) }.toBooleanArray()
         AlertDialog.Builder(this)
             .setTitle("Tell me about")
             .setMultiChoiceItems(names, checked) { _, i, on -> prefs.edit().putBoolean("n_${keys[i]}", on).apply() }
             .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun modelDialog() {
+        val s = scene
+        if (s == null) { flash("The 3D view isn't working on this phone"); return }
+        val items = arrayListOf<Pair<String, () -> Unit>>()
+        items.add(Pair("Load a car model file (.glb)…") { pickFile(REQ_MODEL) })
+        if (customModel().exists()) items.add(Pair("Go back to the built-in car") {
+            customModel().delete()
+            prefs.edit().remove("modelYaw").remove("modelStandUp").apply()
+            loadCarModel()
+        })
+        items.add(Pair("Turn the model 90° (if it faces the wrong way)") {
+            val y = (prefs.getFloat("modelYaw", 0f) + 90f) % 360f
+            prefs.edit().putFloat("modelYaw", y).apply()
+            s.yawFix = y
+        })
+        items.add(Pair("Stand the model up (if it lies on its side)") {
+            val v = !prefs.getBoolean("modelStandUp", false)
+            prefs.edit().putBoolean("modelStandUp", v).apply()
+            s.standUp = v
+        })
+        if (s.loaded == CarScene.BUILT_IN) items.add(Pair("Body colour") {
+            val names = CarScene.COLOURS.keys.toTypedArray()
+            AlertDialog.Builder(this).setTitle("Body colour").setItems(names) { _, i ->
+                prefs.edit().putString("bodyColour", names[i]).apply()
+                s.setBodyColour(CarScene.COLOURS.getValue(names[i]))
+            }.show()
+        })
+        items.add(Pair("Reset the view") { s.goHome() })
+        AlertDialog.Builder(this)
+            .setTitle("3D car")
+            .setItems(items.map { it.first }.toTypedArray()) { _, i -> items[i].second() }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun statsDialog() {
+        val all = history.all()
+        val totalKm = all.sumOf { it.optDouble("km", 0.0) } + tripStats.km
+        val totalL = all.sumOf { it.optDouble("fuelL", 0.0) } + tripStats.fuelL
+        val totalS = all.sumOf { it.optDouble("driveS", 0.0) } + tripStats.driveS
+        val fmt = SimpleDateFormat("EEE d MMM, HH:mm", Locale.UK)
+        val msg = buildString {
+            append("ALL TRIPS (${all.size + 1})\n")
+            append(String.format(Locale.US, "Distance: %,.0f km\n", totalKm))
+            append(String.format(Locale.US, "Fuel used: %,.0f L", totalL))
+            if (totalKm > 20 && totalL > 0) append(String.format(Locale.US, "  (%.1f L/100km)", totalL / totalKm * 100))
+            append("\nDriving time: ").append(duration(totalS))
+            val withAvg = all.filter { it.optDouble("km", 0.0) > 15 && it.optDouble("fuelL", 0.0) > 0 }
+            if (withAvg.isNotEmpty()) {
+                val best = withAvg.minByOrNull { it.optDouble("fuelL") / it.optDouble("km") }!!
+                append(String.format(Locale.US, "\nBest trip: %.1f L/100km", best.optDouble("fuelL") / best.optDouble("km") * 100))
+            }
+            append("\n\nRECENT TRIPS\n")
+            if (all.isEmpty()) append("None finished yet. A trip is saved when the car switches off.\n")
+            for (t in all.takeLast(15).reversed()) {
+                val km = t.optDouble("km", 0.0)
+                val l = t.optDouble("fuelL", 0.0)
+                append(fmt.format(Date(t.optLong("start"))))
+                append(String.format(Locale.US, "\n   %.1f km, %s", km, duration(t.optDouble("driveS", 0.0))))
+                if (km > 2 && l > 0) append(String.format(Locale.US, ", %.1f L/100km", l / km * 100))
+                append(", top ${t.optInt("maxSpeed")} km/h")
+                if (t.optDouble("maxAtf", 0.0) > 0) append(", gearbox max ${t.optDouble("maxAtf").roundToInt()}°C")
+                append("\n")
+            }
+        }
+        val tv = TextView(this).apply {
+            text = msg
+            setPadding(dp(22f), dp(10f), dp(22f), dp(10f))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Statistics")
+            .setView(ScrollView(this).apply { addView(tv) })
+            .setPositiveButton("Close", null)
+            .setNeutralButton("Start a new trip") { _, _ -> tripStats.finish(); attitude.resetMax(); flash("New trip started") }
             .show()
     }
 
@@ -995,7 +956,7 @@ class MainActivity : Activity() {
         val adapter = getSystemService(BluetoothManager::class.java)?.adapter ?: return
         if (!adapter.isEnabled) {
             try { startActivity(Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) } catch (_: Exception) {}
-            autoConnectTried = false // try again when we come back
+            autoConnectTried = false
             return
         }
         val addr = prefs.getString("obd", null)
@@ -1007,7 +968,6 @@ class MainActivity : Activity() {
             connectObd(it)
             return
         }
-        // Not paired yet: look for it nearby for 15 seconds
         val scanner = adapter.bluetoothLeScanner ?: return
         val scan = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -1102,57 +1062,52 @@ class MainActivity : Activity() {
             .show()
     }
 
-    // ---------- Setup (one-time files) ----------
+    // ---------- Setup ----------
 
     private fun setupDialog() {
         val items = arrayOf(
-            "Load offline map (tanzania.pmtiles)",
-            "Load places: bumps, towns, petrol, mosques (places.csv)",
-            "Map check (if the map looks blank)",
-            "Saved by you: ${bumps.bumps.size} bumps. From OpenStreetMap: ${places.count("bump")} bumps, " +
-                "${places.count("fuel")} petrol stations, ${places.count("mosque")} mosques",
+            "Load places for notices (places.csv)",
+            "Toyota data scan (finds extra readings, about 5 minutes)",
+            "Loaded: ${places.count("fuel")} petrol stations, ${places.count("mosque")} mosques",
         )
         AlertDialog.Builder(this)
             .setTitle("Setup")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> pickFile(REQ_MAP)
-                    1 -> pickFile(REQ_PLACES)
-                    2 -> mapCheckDialog()
+                    0 -> pickFile(REQ_PLACES)
+                    1 -> toyotaScan()
                 }
             }
             .setNegativeButton("Close", null)
             .show()
     }
 
-    private fun mapCheckDialog() {
-        val f = mapFile()
-        val glyphs = try { assets.list("glyphs/NotoSans-Regular")?.size ?: 0 } catch (_: Exception) { 0 }
-        val loc = lastLoc
-        val msg = buildString {
-            append("Map file: ")
-            append(if (!f.exists()) "not loaded" else "${f.length() / 1048576} MB, " + (if (isPmtiles(f)) "valid 3D map" else "WRONG FILE (old map)"))
-            append("\nLabel fonts in app: ").append(if (glyphs > 0) "yes ($glyphs files)" else "missing")
-            append("\nMap camera: ").append(navMap.cameraText())
-            append("\nGPS: ").append(if (loc == null) "no position yet" else String.format(Locale.US, "%.4f, %.4f (%s)", loc.latitude, loc.longitude, if (System.currentTimeMillis() - lastGpsFix < 5000) "satellite fix" else "approximate"))
-            append("\nSatellites: $satsUsed used, $satsSeen seen")
-            append("\nPrecise location allowed: ").append(if (granted(Manifest.permission.ACCESS_FINE_LOCATION)) "yes" else "NO")
-            append("\nCompass: ").append(compassHeading?.let { "${it.roundToInt()}° (${Geo.compass(it)})" } ?: "no reading")
-            append("\nApp version: ").append(packageManager.getPackageInfo(packageName, 0).versionName)
-            append("\n\n").append(navMap.diagnostics())
-            val errs = MapLog.recent()
-            append("\n\nMap engine messages:\n").append(if (errs.isEmpty()) "none" else errs.takeLast(8).joinToString("\n"))
+    /** Lists every Toyota data group the car answers, and saves it to a file to send for decoding. */
+    private fun toyotaScan() {
+        val o = obd
+        if (o == null || !obdData.connected) { flash("Connect the iCar first, with the engine running"); return }
+        val tv = TextView(this).apply {
+            text = "Starting…"
+            setPadding(dp(20f), dp(10f), dp(20f), dp(10f))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = android.graphics.Typeface.MONOSPACE
         }
-        AlertDialog.Builder(this)
-            .setTitle("Map check")
-            .setMessage(msg)
-            .setPositiveButton("Show Dar es Salaam") { _, _ -> navMap.showDarEsSalaam() }
-            .setNeutralButton("Online test map") { _, _ ->
-                flash("Loading the online test map. Reopen the app to return to your map")
-                navMap.showOnlineTest()
-            }
-            .setNegativeButton("Close", null)
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Toyota data scan")
+            .setView(ScrollView(this).apply { addView(tv) })
+            .setPositiveButton("Close", null)
             .show()
+        o.requestToyotaScan { textNow, done ->
+            ui.post {
+                tv.text = textNow
+                if (done) {
+                    val dir = getExternalFilesDir(null) ?: filesDir
+                    val f = File(dir, "toyota_scan_${SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())}.txt")
+                    try { f.writeText(textNow) } catch (_: Exception) {}
+                    dialog.setTitle("Scan finished: screenshot this")
+                }
+            }
+        }
     }
 
     private fun pickFile(req: Int) {
@@ -1170,8 +1125,8 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         val target = when (requestCode) {
-            REQ_MAP -> mapFile()
             REQ_PLACES -> File(filesDir, "places.csv")
+            REQ_MODEL -> customModel()
             else -> return
         }
         flash("Copying file, please wait…")
@@ -1180,23 +1135,19 @@ class MainActivity : Activity() {
                 val tmp = File(target.path + ".tmp")
                 val input = contentResolver.openInputStream(uri) ?: throw Exception("can't open file")
                 input.use { inp -> tmp.outputStream().use { out -> inp.copyTo(out, 1 shl 16) } }
-                if (requestCode == REQ_MAP && !isPmtiles(tmp)) {
-                    tmp.delete()
-                    throw Exception("that isn't the 3D map. Choose tanzania.pmtiles, not tanzania.map")
+                if (requestCode == REQ_MODEL) {
+                    val magic = tmp.inputStream().use { val b = ByteArray(4); it.read(b); String(b, Charsets.US_ASCII) }
+                    if (magic != "glTF") { tmp.delete(); throw Exception("that isn't a .glb file. On Sketchfab choose the glTF / GLB download") }
                 }
                 if (!tmp.renameTo(target)) throw Exception("can't save file")
                 if (requestCode == REQ_PLACES) places.load()
                 ui.post {
-                    if (requestCode == REQ_MAP) {
-                        navMap.setMapFile(target)
-                        tvNoMap.visibility = View.GONE
-                        flash("Map loaded")
+                    if (requestCode == REQ_MODEL) {
+                        prefs.edit().remove("modelYaw").remove("modelStandUp").apply()
+                        askCredit()
+                        loadCarModel()
                     } else {
-                        flash(
-                            "Loaded ${places.count("bump")} speed bumps, ${places.count("fuel")} petrol stations, " +
-                                "${places.count("mosque")} mosques, ${places.count("town") + places.count("village")} towns and villages"
-                        )
-                        refreshMarkers(true)
+                        flash("Loaded ${places.count("fuel")} petrol stations, ${places.count("mosque")} mosques")
                     }
                 }
             } catch (e: Exception) {
@@ -1204,27 +1155,18 @@ class MainActivity : Activity() {
             }
         }.start()
     }
-}
 
-/** Keeps the map engine's recent warnings and errors in memory. */
-object MapLog : org.maplibre.android.log.LoggerDefinition {
-    private val lines = ArrayDeque<String>()
-
-    @Synchronized fun recent(): List<String> = lines.toList()
-
-    @Synchronized private fun add(level: String, msg: String?, tr: Throwable? = null) {
-        lines.addLast("$level: ${msg ?: ""}${tr?.let { " (" + it.message + ")" } ?: ""}".take(240))
-        while (lines.size > 40) lines.removeFirst()
+    /** Free models usually ask to credit their maker: this line shows under the car. */
+    private fun askCredit() {
+        val input = EditText(this).apply { setText(prefs.getString("modelCredit", "Model by …, CC BY 4.0")) }
+        AlertDialog.Builder(this)
+            .setTitle("Credit for this model")
+            .setMessage("Shown small under the car, as the model's licence asks.")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit().putString("modelCredit", input.text.toString()).apply()
+                tvCredit.text = input.text.toString()
+            }
+            .show()
     }
-
-    override fun v(tag: String, msg: String) {}
-    override fun v(tag: String, msg: String, tr: Throwable) {}
-    override fun d(tag: String, msg: String) {}
-    override fun d(tag: String, msg: String, tr: Throwable) {}
-    override fun i(tag: String, msg: String) {}
-    override fun i(tag: String, msg: String, tr: Throwable) {}
-    override fun w(tag: String, msg: String) = add("Warning", msg)
-    override fun w(tag: String, msg: String, tr: Throwable) = add("Warning", msg, tr)
-    override fun e(tag: String, msg: String) = add("Error", msg)
-    override fun e(tag: String, msg: String, tr: Throwable) = add("Error", msg, tr)
 }

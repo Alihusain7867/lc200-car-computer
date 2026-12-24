@@ -6,3 +6,4 @@ local.properties
 .idea/
 *.keystore
 app/src/main/assets/glyphs/
+__pycache__/

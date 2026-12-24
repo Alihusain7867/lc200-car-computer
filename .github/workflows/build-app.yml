@@ -25,24 +25,58 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      # Map label fonts, packed inside the app so labels work offline.
-      - name: Add map label fonts
+      # The Land Cruiser 200 3D model (CC BY 4.0, by xray collection on Sketchfab).
+      # Downloaded with your Sketchfab key (secret SKETCHFAB_TOKEN), slimmed for the phone, kept in a cache.
+      - name: Cache the 3D car model
+        id: carcache
+        uses: actions/cache/restore@v4
+        with:
+          path: car-model
+          key: lc200-model-3020fa24-v1
+
+      - name: Add the 3D car model
+        env:
+          SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
         run: |
-          mkdir -p fonts-zip fonts
-          gh release download v2.0 -R openmaptiles/fonts -D fonts-zip -p '*.zip'
-          for z in fonts-zip/*.zip; do unzip -q -o "$z" -d fonts; done
-          reg=$(find fonts -type d -name "Noto Sans Regular" | head -1)
-          bold=$(find fonts -type d -name "Noto Sans Bold" | head -1)
-          if [ -z "$reg" ]; then echo "Font folders found:"; find fonts -maxdepth 3 -type d | head -40; exit 1; fi
-          [ -z "$bold" ] && bold="$reg"
-          for pair in "NotoSans-Regular:$reg" "NotoSans-Bold:$bold"; do
-            name="${pair%%:*}"; dir="${pair#*:}"
-            out="app/src/main/assets/glyphs/$name"; mkdir -p "$out"
-            for r in 0-255 256-511 512-767 768-1023 1024-1279 7680-7935 8192-8447 8448-8703 65280-65535; do
-              [ -f "$dir/$r.pbf" ] && cp "$dir/$r.pbf" "$out/"
-            done
-          done
-          ls -la app/src/main/assets/glyphs/*
+          mkdir -p car-model
+          if [ ! -s car-model/lc200.glb ]; then
+            if [ -z "$SKETCHFAB_TOKEN" ]; then
+              echo "::warning::No SKETCHFAB_TOKEN secret yet, so the app uses its built-in car"
+            else
+              (
+              set -e
+              curl -fsS -H "Authorization: Token $SKETCHFAB_TOKEN" \
+                https://api.sketchfab.com/v3/models/3020fa24fc0b4f0bbf2b8d79e2a0af8c/download > dl.json
+              python3 -c "import json;d=json.load(open('dl.json'));print({k:v.get('size') for k,v in d.items() if isinstance(v,dict)})"
+              GLB=$(python3 -c "import json;d=json.load(open('dl.json'));print((d.get('glb') or {}).get('url',''))")
+              GLTF=$(python3 -c "import json;d=json.load(open('dl.json'));print((d.get('gltf') or {}).get('url',''))")
+              npm install -g @gltf-transform/cli@4 > /dev/null
+              if [ -n "$GLB" ]; then
+                curl -fsSL "$GLB" -o raw.glb
+              else
+                curl -fsSL "$GLTF" -o raw.zip
+                mkdir -p raw && unzip -q raw.zip -d raw
+                GF=$(find raw -name "*.gltf" | head -1)
+                gltf-transform copy "$GF" raw.glb
+              fi
+              gltf-transform inspect raw.glb | head -60 || true
+              # Fewer triangles (about a fifth) and 1024-pixel textures, so the S10e draws it smoothly
+              gltf-transform optimize raw.glb car-model/lc200.glb \
+                --compress false --texture-compress false --texture-size 1024 \
+                --simplify-ratio 0.2 --simplify-error 0.0005
+              gltf-transform inspect car-model/lc200.glb | head -40 || true
+              ls -la car-model
+              ) || { echo "::warning::Couldn't fetch the Land Cruiser model, using the built-in car"; rm -f car-model/lc200.glb; }
+            fi
+          fi
+          if [ -s car-model/lc200.glb ]; then cp car-model/lc200.glb app/src/main/assets/lc200.glb; fi
+
+      - name: Keep the 3D car model for next time
+        if: steps.carcache.outputs.cache-hit != 'true' && hashFiles('car-model/lc200.glb') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: car-model
+          key: lc200-model-3020fa24-v1
 
       # The permanent signing key (from the repository's secrets), so updates install over the old app.
       - name: Add signing key

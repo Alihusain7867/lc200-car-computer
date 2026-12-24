@@ -36,6 +36,9 @@ android {
         }
     }
 
+    // Car models are already compressed; storing them as-is lets the app read them faster.
+    androidResources { noCompress += "glb" }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -49,8 +52,10 @@ kotlin {
 }
 
 dependencies {
-    // Free, open-source map engine (draws the offline 3D driving map)
-    implementation("org.maplibre.gl:android-sdk-opengl:13.5.3")
+    // Google's Filament engine draws the 3D car (and loads .glb car models)
+    implementation("com.google.android.filament:filament-android:1.69.4")
+    implementation("com.google.android.filament:gltfio-android:1.69.4")
+    implementation("com.google.android.filament:filament-utils-android:1.69.4")
     // Lets the app hand a downloaded update to Android's installer
     implementation("androidx.core:core:1.12.0")
 }
