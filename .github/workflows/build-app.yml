@@ -38,6 +38,7 @@ jobs:
         env:
           SKETCHFAB_TOKEN: ${{ secrets.SKETCHFAB_TOKEN }}
         run: |
+          if [ -s app/src/main/assets/lc200.glb ]; then echo "Land Cruiser model is in the repository"; exit 0; fi
           mkdir -p car-model
           if [ ! -s car-model/lc200.glb ]; then
             if [ -z "$SKETCHFAB_TOKEN" ]; then

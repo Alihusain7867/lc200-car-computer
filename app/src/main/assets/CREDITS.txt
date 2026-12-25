@@ -1,0 +1,6 @@
+lc200.glb: "Toyota Landcruiser 200 series stock (fbx)" by xray collection on Sketchfab
+https://sketchfab.com/3d-models/toyota-landcruiser-200-series-stock-fbx-3020fa24fc0b4f0bbf2b8d79e2a0af8c
+Licence: CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+Changes: interior removed, triangles reduced to about 15%, materials adjusted (glass, tyres, chrome, paint).
+
+car.glb: original model made by tools/make_car_model.py for this app.

@@ -862,7 +862,7 @@ class MainActivity : Activity() {
             prefs.edit().putBoolean("modelStandUp", v).apply()
             s.standUp = v
         })
-        if (s.loaded == CarScene.BUILT_IN) items.add(Pair("Body colour") {
+        if (s.canRecolour) items.add(Pair("Body colour") {
             val names = CarScene.COLOURS.keys.toTypedArray()
             AlertDialog.Builder(this).setTitle("Body colour").setItems(names) { _, i ->
                 prefs.edit().putString("bodyColour", names[i]).apply()

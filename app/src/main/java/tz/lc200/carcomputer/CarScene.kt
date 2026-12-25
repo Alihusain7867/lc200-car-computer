@@ -123,9 +123,11 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
         return credit
     }
 
-    /** Recolours the built-in car's body. Other models keep their own paint. */
+    /** Recolours the paint of the built-in models (material "Body"). Your own files keep their paint. */
+    val canRecolour get() = loaded == BUILT_IN || loaded == BUNDLED_LC200
+
     fun setBodyColour(rgb: FloatArray) {
-        if (loaded != BUILT_IN) return
+        if (!canRecolour) return
         val asset = viewer.asset ?: return
         try {
             for (mi in asset.instance.materialInstances) {
