@@ -14,6 +14,7 @@ import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -65,6 +66,17 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
 
     var loaded: String = ""
         private set
+
+    /** Suspension height shown on the car, in metres above normal (AHC Lo is below 0, Hi above). */
+    var bodyLiftM = 0f
+    private var shownLift = 0f
+    private var bodyEntity = 0
+    private var bodyBase: FloatArray? = null
+    /** Body height can only move on the bundled Land Cruiser, whose body and wheels are separate parts. */
+    val canLift get() = bodyBase != null
+
+    /** Called after each drawn frame, so the angle drawing can follow the car. */
+    var onFrame: (() -> Unit)? = null
 
     private val gestures = GestureDetector(ctx, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDoubleTap(e: MotionEvent): Boolean { goHome(); return true }
@@ -119,6 +131,19 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
         }
         viewer.destroyModel()
         viewer.loadModelGlb(buf)
+        bodyBase = null
+        if (loaded == BUNDLED_LC200) {
+            val asset = viewer.asset
+            val e = asset?.getFirstEntityByName("Body") ?: 0
+            if (e != 0) {
+                val tm = viewer.engine.transformManager
+                val inst = tm.getInstance(e)
+                if (inst != 0) {
+                    bodyEntity = e
+                    bodyBase = tm.getTransform(inst, FloatArray(16))
+                }
+            }
+        }
         applyTransform()
         return credit
     }
@@ -176,8 +201,88 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
             lastTouch = 0
             goHome()
         }
+        shownLift += (bodyLiftM - shownLift) * 0.1f
         applyTransform()
+        applyLift()
         try { viewer.render(frameTimeNanos) } catch (_: Throwable) {}
+        onFrame?.invoke()
+    }
+
+    /** Raises or lowers the body over the wheels. Shown twice the real change so it can be seen. */
+    private fun applyLift() {
+        val base = bodyBase ?: return
+        val tm = viewer.engine.transformManager
+        val inst = tm.getInstance(bodyEntity)
+        if (inst == 0) return
+        val m = base.copyOf()
+        // The body's parent is in centimetre-like units: 152 per metre of the real car.
+        m[13] = base[13] + shownLift * 2f * 152.3f
+        tm.setTransform(inst, m)
+    }
+
+    /** Where the angle drawing goes on screen, worked out from the camera so it follows the car as you look around. */
+    class AngleGeom(
+        val pitchLevel: Pair<FloatArray, FloatArray>,
+        val pitchCar: Pair<FloatArray, FloatArray>,
+        val pitchArc: List<FloatArray>,
+        val rollLevel: Pair<FloatArray, FloatArray>,
+        val rollCar: Pair<FloatArray, FloatArray>,
+        val rollArc: List<FloatArray>,
+    )
+
+    fun angleGeom(): AngleGeom? {
+        val asset = viewer.asset ?: return null
+        val w = surface.width.toFloat()
+        val h = surface.height.toFloat()
+        if (w < 10 || h < 10) return null
+        val box = asset.boundingBox.halfExtent
+        val sc = 1.9f / (2f * maxOf(box[0], box[1], box[2]).coerceAtLeast(1e-4f))
+        var hx = box[0] * sc; var hy = box[1] * sc; var hz = box[2] * sc
+        if (standUp) { val t = hy; hy = hz; hz = t }
+        if (((yawFix / 90f).toInt() % 2) == 1) { val t = hx; hx = hz; hz = t }
+        val view = DoubleArray(16)
+        val proj = DoubleArray(16)
+        viewer.camera.getViewMatrix(view)
+        viewer.camera.getProjectionMatrix(proj)
+        val rot = M4.mul(M4.rotZ(-shownRoll), M4.rotX(-shownPitch))
+        fun dir(x: Float, y: Float, z: Float): FloatArray = floatArrayOf(
+            rot[0] * x + rot[4] * y + rot[8] * z,
+            rot[1] * x + rot[5] * y + rot[9] * z,
+            rot[2] * x + rot[6] * y + rot[10] * z,
+        )
+        fun screen(p: FloatArray): FloatArray {
+            val v = DoubleArray(4)
+            for (r in 0..3) v[r] = view[r] * p[0] + view[4 + r] * p[1] + view[8 + r] * p[2] + view[12 + r]
+            val c = DoubleArray(4)
+            for (r in 0..3) c[r] = proj[r] * v[0] + proj[4 + r] * v[1] + proj[8 + r] * v[2] + proj[12 + r] * v[3]
+            val wc = if (abs(c[3]) < 1e-6) 1e-6 else c[3]
+            return floatArrayOf(((c[0] / wc * 0.5 + 0.5) * w).toFloat(), ((1 - (c[1] / wc * 0.5 + 0.5)) * h).toFloat())
+        }
+        fun add(a: FloatArray, b: FloatArray, k: Float) = floatArrayOf(a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k)
+        fun arc(pivot: FloatArray, a: FloatArray, b: FloatArray, len: Float): List<FloatArray> = (0..12).map { i ->
+            val t = i / 12f
+            val d = floatArrayOf(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t)
+            val l = Math.sqrt((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).toDouble()).toFloat().coerceAtLeast(1e-6f)
+            screen(add(pivot, d, len / l))
+        }
+        // Nose up/down: a level line and the car's line, beside the car's left side (the side facing you).
+        val pp = floatArrayOf(hx * 1.25f, -hy, 0f)
+        val lvlZ = floatArrayOf(0f, 0f, 1f)
+        val carZ = dir(0f, 0f, 1f)
+        val lz = hz * 1.15f
+        // Leaning: a level line and the car's line across the front.
+        val rp = floatArrayOf(0f, -hy, hz * 1.2f)
+        val lvlX = floatArrayOf(1f, 0f, 0f)
+        val carX = dir(1f, 0f, 0f)
+        val lx = hx * 1.25f
+        return AngleGeom(
+            Pair(screen(add(pp, lvlZ, -lz)), screen(add(pp, lvlZ, lz))),
+            Pair(screen(add(pp, carZ, -lz)), screen(add(pp, carZ, lz))),
+            arc(pp, lvlZ, carZ, lz * 0.92f),
+            Pair(screen(add(rp, lvlX, -lx)), screen(add(rp, lvlX, lx))),
+            Pair(screen(add(rp, carX, -lx)), screen(add(rp, carX, lx))),
+            arc(rp, if (shownRoll >= 0) lvlX else floatArrayOf(-1f, 0f, 0f), if (shownRoll >= 0) carX else dir(-1f, 0f, 0f), lx * 0.92f),
+        )
     }
 
     /** Places the model: centred, sized to fit, turned to face forward, then tilted like the real car. */

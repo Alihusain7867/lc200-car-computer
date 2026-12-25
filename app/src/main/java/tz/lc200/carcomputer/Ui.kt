@@ -16,6 +16,7 @@ import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.Button
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -563,5 +564,79 @@ class ZoomPillView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? 
         c.drawLine(w / 2 - s, cy1, w / 2 + s, cy1, p)
         c.drawLine(w / 2, cy1 - s, w / 2, cy1 + s, p)
         c.drawLine(w / 2 - s, cy2, w / 2 + s, cy2, p)
+    }
+}
+
+/**
+ * Draws the car's angles on top of the 3D car: dashed level lines and the car's own lines,
+ * with an arc and the number of degrees between them. Nose up/down along the side,
+ * leaning left/right across the front.
+ */
+class AngleOverlay(ctx: android.content.Context) : View(ctx) {
+    var geom: CarScene.AngleGeom? = null
+    var pitch = 0.0
+    var roll = 0.0
+
+    private val dash = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+    private val line = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE
+        strokeCap = android.graphics.Paint.Cap.ROUND
+    }
+    private val label = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Pal.condensedBold
+        textAlign = android.graphics.Paint.Align.CENTER
+    }
+    private val pill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val path = android.graphics.Path()
+
+    private fun colourFor(v: Double, warn: Double, bad: Double) =
+        if (kotlin.math.abs(v) >= bad) Pal.URGENT else if (kotlin.math.abs(v) >= warn) Pal.CAUTION else Pal.ACCENT
+
+    override fun onDraw(c: android.graphics.Canvas) {
+        val g = geom ?: return
+        val d = resources.displayMetrics.density
+        dash.strokeWidth = 1.5f * d
+        dash.color = Pal.MUTED
+        dash.pathEffect = android.graphics.DashPathEffect(floatArrayOf(6 * d, 5 * d), 0f)
+        line.strokeWidth = 3f * d
+        label.textSize = 17f * d
+        draw(c, g.pitchLevel, g.pitchCar, g.pitchArc, pitch, colourFor(pitch, 25.0, 35.0), d)
+        draw(c, g.rollLevel, g.rollCar, g.rollArc, roll, colourFor(roll, 20.0, 30.0), d)
+    }
+
+    private fun draw(
+        c: android.graphics.Canvas, level: Pair<FloatArray, FloatArray>, car: Pair<FloatArray, FloatArray>,
+        arc: List<FloatArray>, deg: Double, colour: Int, d: Float,
+    ) {
+        c.drawLine(level.first[0], level.first[1], level.second[0], level.second[1], dash)
+        line.color = colour
+        line.alpha = 230
+        c.drawLine(car.first[0], car.first[1], car.second[0], car.second[1], line)
+        if (arc.size > 1 && kotlin.math.abs(deg) >= 1) {
+            path.reset()
+            path.moveTo(arc[0][0], arc[0][1])
+            for (p in arc.drop(1)) path.lineTo(p[0], p[1])
+            line.alpha = 160
+            line.strokeWidth = 2f * d
+            c.drawPath(path, line)
+            line.strokeWidth = 3f * d
+        }
+        // The number sits just past the end of the arc, on a small pill so it reads over the car.
+        val end = arc.lastOrNull() ?: car.second
+        val dx = car.second[0] - level.first[0]
+        val dy = car.second[1] - level.first[1]
+        val l = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
+        val x = end[0] + dx / l * 26 * d
+        val y = end[1] + dy / l * 26 * d
+        val text = "${kotlin.math.abs(deg).roundToInt()}°"
+        val tw = label.measureText(text)
+        pill.color = Pal.PANEL
+        pill.alpha = 235
+        c.drawRoundRect(x - tw / 2 - 7 * d, y - 13 * d, x + tw / 2 + 7 * d, y + 9 * d, 11 * d, 11 * d, pill)
+        label.color = if (colour == Pal.ACCENT) Pal.STRONG else colour
+        c.drawText(text, x, y + 3 * d, label)
     }
 }

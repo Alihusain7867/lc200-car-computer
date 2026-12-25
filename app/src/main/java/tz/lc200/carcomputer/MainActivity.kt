@@ -78,8 +78,8 @@ class MainActivity : Activity() {
     private lateinit var tvGear: TextView
     private lateinit var tvRange: TextView
     private lateinit var tvHeading: TextView
-    private lateinit var tvPitch: TextView
-    private lateinit var tvRoll: TextView
+    private lateinit var angles: AngleOverlay
+    private lateinit var tvHeight: TextView
     private lateinit var tvCredit: TextView
     private lateinit var tvLevelHint: TextView
     private var cutLeft = 0
@@ -220,10 +220,11 @@ class MainActivity : Activity() {
         centre.addView(topLeft, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply { setMargins(dp(8f), dp(10f), 0, 0) })
         tvHeading = text(14f).also { chip(it) }
         centre.addView(tvHeading, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(12f), dp(8f), 0) })
-        tvPitch = text(17f, true).also { chip(it) }
-        tvRoll = text(17f, true).also { chip(it) }
-        centre.addView(tvPitch, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(8f), 0, 0, dp(22f)) })
-        centre.addView(tvRoll, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(8f), dp(22f)) })
+        angles = AngleOverlay(this)
+        centre.addView(angles, FrameLayout.LayoutParams(-1, -1))
+        tvHeight = text(14f, true).also { chip(it) }
+        tvHeight.setOnClickListener { cycleHeight() }
+        centre.addView(tvHeight, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(20f) })
         tvCredit = text(9f)
         centre.addView(tvCredit, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(4f) })
         tvLevelHint = text(12f).also { chip(it) }
@@ -239,7 +240,13 @@ class MainActivity : Activity() {
             t.text = name
             t.gravity = Gravity.CENTER
             t.setPadding(0, dp(8f), 0, dp(8f))
-            t.setOnClickListener { tab = i; prefs.edit().putInt("tab", i).apply(); styleTabs(); onTick() }
+            t.setOnClickListener {
+                tab = i
+                prefs.edit().putInt("tab", i).apply()
+                tabHoldUntil = System.currentTimeMillis() + 30_000 // you picked a page: stay on it for 30 s
+                styleTabs()
+                onTick()
+            }
             tabViews.add(t)
             tabRow.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
         }
@@ -310,7 +317,7 @@ class MainActivity : Activity() {
             val r = dp(26f).toFloat()
             cornerRadii = floatArrayOf(0f, 0f, r, r, r, r, 0f, 0f)
         }
-        for (t in listOf(tvGear, tvRange, tvHeading, tvPitch, tvRoll, tvLevelHint)) {
+        for (t in listOf(tvGear, tvRange, tvHeading, tvHeight, tvLevelHint)) {
             chip(t)
             t.setTextColor(Pal.STRONG)
         }
@@ -347,6 +354,13 @@ class MainActivity : Activity() {
             s.load(null)
         }
         tvCredit.text = if (custom != null) prefs.getString("modelCredit", "") ?: "" else credit
+        s.onFrame = {
+            angles.geom = s.angleGeom()
+            angles.pitch = attitude.pitch
+            angles.roll = attitude.roll
+            angles.invalidate()
+        }
+        showHeight()
         val colour = CarScene.COLOURS[prefs.getString("bodyColour", "Black")] ?: CarScene.COLOURS.values.first()
         s.setBodyColour(colour)
     }
@@ -517,6 +531,28 @@ class MainActivity : Activity() {
     }
 
     private var lastThemeCheck = 0L
+    private var tabHoldUntil = 0L
+    private var lastTabTurn = 0L
+
+    // ---------- Suspension height (AHC) ----------
+
+    private val heights = listOf("Lo" to -0.05f, "N" to 0f, "Hi" to 0.06f)
+
+    /** Until the car's own height data is decoded, tap the chip to match the AHC switch. */
+    private fun cycleHeight() {
+        val i = (heights.indexOfFirst { it.first == prefs.getString("ahc", "N") } + 1) % heights.size
+        prefs.edit().putString("ahc", heights[i].first).apply()
+        showHeight()
+    }
+
+    private fun showHeight() {
+        val s = scene
+        val h = heights.firstOrNull { it.first == prefs.getString("ahc", "N") } ?: heights[1]
+        s?.bodyLiftM = h.second
+        tvHeight.visibility = if (s?.canLift == true) View.VISIBLE else View.GONE
+        tvHeight.text = "Height  ${h.first}"
+        tvHeight.setTextColor(if (h.first == "N") Pal.STRONG else Pal.CAUTION)
+    }
     private var lastTickT = 0L
 
     private data class Reading(val label: String, val value: String, val unit: String, val state: Int, val bar: Float? = null)
@@ -592,21 +628,9 @@ class MainActivity : Activity() {
         val r = attitude.roll
         scene?.pitch = p.toFloat()
         scene?.roll = r.toFloat()
-        tvPitch.text = when {
-            abs(p) < 1 -> "Level"
-            p > 0 -> "Nose up ${p.roundToInt()}°"
-            else -> "Nose down ${(-p).roundToInt()}°"
-        }
-        tvRoll.text = when {
-            abs(r) < 1 -> "Upright"
-            r > 0 -> "Left side down ${r.roundToInt()}°"
-            else -> "Right side down ${(-r).roundToInt()}°"
-        }
         val tiltBad = abs(r) >= 30 || abs(p) >= 35
         val tiltWarn = abs(r) >= 20 || abs(p) >= 25
         val tiltColour = if (tiltBad) Pal.URGENT else if (tiltWarn) Pal.CAUTION else Pal.STRONG
-        tvPitch.setTextColor(if (abs(p) >= 35) Pal.URGENT else if (abs(p) >= 25) Pal.CAUTION else Pal.STRONG)
-        tvRoll.setTextColor(if (abs(r) >= 30) Pal.URGENT else if (abs(r) >= 20) Pal.CAUTION else Pal.STRONG)
         if (tiltBad && speedKmh < 40) alerts.fire("tilt", "Steep angle. Take it slowly", 60_000, true)
         else if (tiltColour == Pal.CAUTION && speedKmh < 40) alerts.fire("tiltw", "Car leaning ${maxOf(abs(r), abs(p)).roundToInt()} degrees", 120_000)
         tvLevelHint.visibility = if (attitude.calibrated) View.GONE else View.VISIBLE
@@ -622,6 +646,11 @@ class MainActivity : Activity() {
         // Trip
         if (d.connected || gpsOk) tripStats.update(dt, speedKmh, d.rpm, rate, d.coolant, d.atfPan, p, r)
 
+        // Pages turn by themselves every 6 seconds, unless you picked one in the last 30 seconds
+        if (now > tabHoldUntil && now - lastTabTurn > 6000) {
+            if (lastTabTurn > 0) { tab = (tab + 1) % TABS.size; styleTabs() }
+            lastTabTurn = now
+        }
         // Tiles for the open tab
         val list = when (tab) {
             0 -> engineReadings(d)
@@ -1067,7 +1096,7 @@ class MainActivity : Activity() {
     private fun setupDialog() {
         val items = arrayOf(
             "Load places for notices (places.csv)",
-            "Toyota data scan (finds extra readings, about 5 minutes)",
+            "Toyota data scan (finds extra readings like AHC height, about 10 minutes)",
             "Loaded: ${places.count("fuel")} petrol stations, ${places.count("mosque")} mosques",
         )
         AlertDialog.Builder(this)

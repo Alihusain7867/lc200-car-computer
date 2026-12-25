@@ -550,33 +550,58 @@ class ObdSession(
     }
 
     /**
-     * Asks the engine (7E0), gearbox (7E1), brakes/stability (7B0) and instrument cluster (7C0)
-     * computers for every Toyota mode-21 data group, and lists the ones that answer.
-     * The results show which extra readings (like 4WD status) this car can give.
+     * Finds every computer in the car that answers Toyota's mode-21 requests, then lists their data groups.
+     * 1. Each address 700-7F7 directly.  2. The computers behind the 750 gateway (body, suspension/AHC, 4WD, meter),
+     * which need an extra address byte.  3. Every data group of each computer found.
+     * The results show which extra readings (4WD, diff lock, AHC height) this car can give.
      */
     private fun toyotaScan(l: ObdLink, cb: (String, Boolean) -> Unit) {
         val out = StringBuilder()
-        val ecus = listOf("7E0" to "Engine", "7E1" to "Gearbox", "7B0" to "Brakes and 4WD stability", "7C0" to "Instrument cluster")
+        val found = ArrayList<Pair<String, String?>>() // header, extended address
+        fun answers(r: String?) = Elm.replyBytes(r, "61") != null
         try {
-            l.send("ATST32", 1000) // shorter wait for silent groups
-            for ((h, name) in ecus) {
-                l.send("ATSH$h", 1000)
-                var found = 0
+            l.send("ATST19", 1000) // short wait (100 ms) for silent addresses
+            // 1. Direct addresses
+            for (a in 0x700..0x7F7) {
+                if (!running) return
+                if (a in 0x7E8..0x7EF || a == 0x7DF) continue
+                val h = String.format("%03X", a)
+                if (a % 16 == 0) cb("Looking for computers… $h\n\n$out", false)
+                l.send("ATSH$h", 500)
+                if (answers(l.send("2101", 400))) { found.add(h to null); out.append("Found $h\n") }
+            }
+            // 2. Behind the gateway (extended addressing)
+            l.send("ATSH750", 500)
+            for (e in 0x00..0xFF) {
+                if (!running) return
+                val ea = String.format("%02X", e)
+                if (e % 16 == 0) cb("Looking behind the gateway… 750/$ea\n\n$out", false)
+                l.send("ATCEA$ea", 400)
+                if (answers(l.send("2101", 400))) { found.add("750" to ea); out.append("Found 750/$ea\n") }
+            }
+            l.send("ATCEA", 500)
+            l.send("ATST32", 1000)
+            out.append('\n')
+            // 3. Data groups of each computer found
+            for ((h, ea) in found) {
+                l.send("ATSH$h", 500)
+                if (ea != null) l.send("ATCEA$ea", 500)
+                val name = h + (ea?.let { "/$it" } ?: "")
                 for (pid in 1..0xFF) {
                     if (!running) return
                     val hex = String.format("%02X", pid)
-                    if (pid % 16 == 1) cb("Checking $name… ($hex of FF)\n\n$out", false)
-                    val b = Elm.replyBytes(l.send("21$hex", 800), "61$hex") ?: continue
-                    found++
-                    out.append(h).append(" 21").append(hex).append(": ")
+                    if (pid % 32 == 1) cb("Reading $name… ($hex of FF)\n\n$out", false)
+                    val b = Elm.replyBytes(l.send("21$hex", 600), "61$hex") ?: continue
+                    out.append(name).append(" 21").append(hex).append(": ")
                         .append(b.joinToString(" ") { String.format("%02X", it) }).append('\n')
                 }
-                if (found == 0) out.append("$h ($name): no answer\n")
+                if (ea != null) l.send("ATCEA", 500)
             }
+            if (found.isEmpty()) out.append("No computer answered. Is the engine running?\n")
         } catch (e: Exception) {
             out.append("Stopped: ${e.message}\n")
         } finally {
-            try { l.send("ATSH7DF", 1000); l.send("ATST00", 1000) } catch (_: Exception) {}
+            try { l.send("ATCEA", 500); l.send("ATSH7DF", 1000); l.send("ATST00", 1000) } catch (_: Exception) {}
         }
         cb(out.toString(), true)
     }
