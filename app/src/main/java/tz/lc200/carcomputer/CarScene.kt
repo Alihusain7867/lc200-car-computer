@@ -33,7 +33,7 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
             "White pearl" to floatArrayOf(0.93f, 0.93f, 0.91f),
             "Silver" to floatArrayOf(0.70f, 0.72f, 0.74f),
             "Grey" to floatArrayOf(0.40f, 0.42f, 0.44f),
-            "Black" to floatArrayOf(0.06f, 0.06f, 0.07f),
+            "Black" to floatArrayOf(0.05f, 0.05f, 0.055f),
             "Beige" to floatArrayOf(0.78f, 0.72f, 0.60f),
             "Dark blue" to floatArrayOf(0.10f, 0.16f, 0.30f),
             "Dark red" to floatArrayOf(0.42f, 0.06f, 0.07f),

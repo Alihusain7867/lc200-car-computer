@@ -347,7 +347,7 @@ class MainActivity : Activity() {
             s.load(null)
         }
         tvCredit.text = if (custom != null) prefs.getString("modelCredit", "") ?: "" else credit
-        val colour = CarScene.COLOURS[prefs.getString("bodyColour", "White pearl")] ?: CarScene.COLOURS.values.first()
+        val colour = CarScene.COLOURS[prefs.getString("bodyColour", "Black")] ?: CarScene.COLOURS.values.first()
         s.setBodyColour(colour)
     }
 
