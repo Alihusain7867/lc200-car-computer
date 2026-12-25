@@ -301,7 +301,7 @@ class DriveEstimator(private val prefs: SharedPreferences) {
         else -> "D$gear"
     }
 
-    fun rangeText(): String = if (lowRange) "4L  Low range" else "4H  High range"
+    fun rangeText(): String = if (lowRange) "4L low" else "4H"
 }
 
 /** Running totals for one trip. Kept in settings while driving so a restart doesn't lose it. */

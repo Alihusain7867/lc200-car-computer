@@ -208,6 +208,14 @@ class TileView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         invalidate()
     }
 
+    /** Cuts text with "…" so it fits in [room] pixels with the paint's current size. */
+    private fun fit(t: String, room: Float): String {
+        if (p.measureText(t) <= room) return t
+        var n = t.length
+        while (n > 1 && p.measureText(t.substring(0, n) + "…") > room) n--
+        return t.substring(0, n).trimEnd() + "…"
+    }
+
     override fun onDraw(c: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -221,27 +229,37 @@ class TileView @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = nu
         c.drawRoundRect(rect, dp(2f), dp(2f), p)
 
         val left = dp(12f)
+        val room = w - left - dp(8f)
         p.typeface = Pal.condensed
         p.textSize = sp(11f)
         p.color = Pal.MUTED
-        c.drawText(label, left, dp(6f) + p.textSize, p)
+        c.drawText(fit(label, room), left, dp(6f) + p.textSize, p)
 
+        // Value and unit on one line. The value gets smaller (down to 55%) so the unit fits beside it;
+        // if it still doesn't, the unit is shortened. Nothing is drawn on top of the label.
         val hasBar = bar != null
         val base = h - (if (hasBar) dp(13f) else dp(8f))
-        p.typeface = Pal.condensedBold
-        p.textSize = min(sp(22f), h * 0.42f)
-        p.color = Pal.STRONG
-        c.drawText(value, left, base, p)
-        val vw = p.measureText(value)
         p.typeface = Pal.condensed
         p.textSize = sp(12f)
-        p.color = Pal.MUTED
-        if (left + vw + dp(3f) + p.measureText(unit) <= w - dp(6f)) {
-            c.drawText(unit, left + vw + dp(3f), base, p)
-        } else {
-            p.textAlign = Paint.Align.RIGHT
-            c.drawText(unit, w - dp(8f), dp(6f) + sp(11f), p)
-            p.textAlign = Paint.Align.LEFT
+        val gap = if (unit.isEmpty()) 0f else dp(4f)
+        val uw = p.measureText(unit)
+        p.typeface = Pal.condensedBold
+        var size = min(sp(22f), h * 0.42f)
+        p.textSize = size
+        while (size > sp(12f) && p.measureText(value) + gap + uw > room) {
+            size *= 0.92f
+            p.textSize = size
+        }
+        p.color = Pal.STRONG
+        val shownValue = fit(value, room)
+        c.drawText(shownValue, left, base, p)
+        val vw = p.measureText(shownValue)
+        if (unit.isNotEmpty()) {
+            p.typeface = Pal.condensed
+            p.textSize = sp(12f)
+            p.color = Pal.MUTED
+            val ur = room - vw - gap
+            if (ur > sp(10f)) c.drawText(fit(unit, ur), left + vw + gap, base, p)
         }
 
         bar?.let {
@@ -576,6 +594,8 @@ class AngleOverlay(ctx: android.content.Context) : View(ctx) {
     var geom: CarScene.AngleGeom? = null
     var pitch = 0.0
     var roll = 0.0
+    var gForward = 0.0
+    var gSide = 0.0
 
     private val dash = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE
@@ -603,13 +623,60 @@ class AngleOverlay(ctx: android.content.Context) : View(ctx) {
         dash.pathEffect = android.graphics.DashPathEffect(floatArrayOf(6 * d, 5 * d), 0f)
         line.strokeWidth = 3f * d
         label.textSize = 17f * d
-        draw(c, g.pitchLevel, g.pitchCar, g.pitchArc, pitch, colourFor(pitch, 25.0, 35.0), d)
-        draw(c, g.rollLevel, g.rollCar, g.rollArc, roll, colourFor(roll, 20.0, 30.0), d)
+        // Compass ring on the ground, with N E S W turned to the real directions
+        if (g.ring.size > 1) {
+            path.reset()
+            path.moveTo(g.ring[0][0], g.ring[0][1])
+            for (pt in g.ring.drop(1)) path.lineTo(pt[0], pt[1])
+            dash.pathEffect = null
+            dash.alpha = 110
+            c.drawPath(path, dash)
+            for ((a, b) in g.ticks) c.drawLine(a[0], a[1], b[0], b[1], dash)
+            dash.alpha = 255
+            dash.pathEffect = android.graphics.DashPathEffect(floatArrayOf(6 * d, 5 * d), 0f)
+            label.textSize = 12f * d
+            for ((name, pt) in g.compass) {
+                label.color = if (name == "N") Pal.URGENT else Pal.MUTED
+                c.drawText(name, pt[0], pt[1] + 4 * d, label)
+            }
+        }
+        // Speeding up / braking / cornering arrow from the car's centre on the ground
+        val gTotal = Math.hypot(gForward, gSide)
+        if (gTotal > 0.05) {
+            val col = if (gTotal > 0.5) Pal.URGENT else if (gTotal > 0.3) Pal.CAUTION else Pal.ACCENT
+            arrow(c, g.gFrom, g.gTo, col, d)
+            label.textSize = 12f * d
+            label.color = col
+            val txt = String.format(java.util.Locale.US, "%.2f g", gTotal)
+            c.drawText(txt, g.gTo[0], g.gTo[1] - 8 * d, label)
+        }
+        // The trip's steepest angles: faint dotted lines
+        dash.alpha = 140
+        dash.pathEffect = android.graphics.DashPathEffect(floatArrayOf(2 * d, 4 * d), 0f)
+        c.drawLine(g.pitchMax.first[0], g.pitchMax.first[1], g.pitchMax.second[0], g.pitchMax.second[1], dash)
+        c.drawLine(g.rollMax.first[0], g.rollMax.first[1], g.rollMax.second[0], g.rollMax.second[1], dash)
+        dash.alpha = 255
+        dash.pathEffect = android.graphics.DashPathEffect(floatArrayOf(6 * d, 5 * d), 0f)
+        label.textSize = 17f * d
+        draw(c, g.pitchLevel, g.pitchCar, g.pitchArc, pitch, colourFor(pitch, 25.0, 35.0), d, true)
+        draw(c, g.rollLevel, g.rollCar, g.rollArc, roll, colourFor(roll, 20.0, 30.0), d, false)
+    }
+
+    private fun arrow(c: android.graphics.Canvas, a: FloatArray, b: FloatArray, colour: Int, d: Float) {
+        line.color = colour
+        line.alpha = 220
+        line.strokeWidth = 3f * d
+        c.drawLine(a[0], a[1], b[0], b[1], line)
+        val ang = Math.atan2((b[1] - a[1]).toDouble(), (b[0] - a[0]).toDouble())
+        val hl = 9 * d
+        for (s in listOf(2.6, -2.6)) {
+            c.drawLine(b[0], b[1], (b[0] + hl * Math.cos(ang + s)).toFloat(), (b[1] + hl * Math.sin(ang + s)).toFloat(), line)
+        }
     }
 
     private fun draw(
         c: android.graphics.Canvas, level: Pair<FloatArray, FloatArray>, car: Pair<FloatArray, FloatArray>,
-        arc: List<FloatArray>, deg: Double, colour: Int, d: Float,
+        arc: List<FloatArray>, deg: Double, colour: Int, d: Float, slope: Boolean,
     ) {
         c.drawLine(level.first[0], level.first[1], level.second[0], level.second[1], dash)
         line.color = colour
@@ -631,12 +698,24 @@ class AngleOverlay(ctx: android.content.Context) : View(ctx) {
         val l = Math.hypot(dx.toDouble(), dy.toDouble()).toFloat().coerceAtLeast(1f)
         val x = end[0] + dx / l * 26 * d
         val y = end[1] + dy / l * 26 * d
-        val text = "${kotlin.math.abs(deg).roundToInt()}°"
-        val tw = label.measureText(text)
+        val a = kotlin.math.abs(deg)
+        val text = "${a.roundToInt()}°"
+        // Under the degrees: the slope as a percentage (nose), or which side is lower (lean)
+        val sub = if (slope) "${(Math.tan(Math.toRadians(a)) * 100).roundToInt()}%"
+            else if (a < 1) "" else if (deg > 0) "left low" else "right low"
+        val tw = maxOf(label.measureText(text), label.measureText(sub) * 0.65f)
         pill.color = Pal.PANEL
         pill.alpha = 235
-        c.drawRoundRect(x - tw / 2 - 7 * d, y - 13 * d, x + tw / 2 + 7 * d, y + 9 * d, 11 * d, 11 * d, pill)
+        val bottom = if (sub.isEmpty()) 9 * d else 22 * d
+        c.drawRoundRect(x - tw / 2 - 7 * d, y - 13 * d, x + tw / 2 + 7 * d, y + bottom, 11 * d, 11 * d, pill)
         label.color = if (colour == Pal.ACCENT) Pal.STRONG else colour
         c.drawText(text, x, y + 3 * d, label)
+        if (sub.isNotEmpty()) {
+            val big = label.textSize
+            label.textSize = big * 0.62f
+            label.color = Pal.MUTED
+            c.drawText(sub, x, y + 17 * d, label)
+            label.textSize = big
+        }
     }
 }

@@ -5,7 +5,12 @@ import android.view.Choreographer
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.SurfaceView
+import com.google.android.filament.EntityManager
 import com.google.android.filament.IndirectLight
+import com.google.android.filament.gltfio.AssetLoader
+import com.google.android.filament.gltfio.FilamentAsset
+import com.google.android.filament.gltfio.ResourceLoader
+import com.google.android.filament.gltfio.UbershaderProvider
 import com.google.android.filament.utils.Manipulator
 import com.google.android.filament.utils.ModelViewer
 import com.google.android.filament.utils.Utils
@@ -75,6 +80,21 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
     /** Body height can only move on the bundled Land Cruiser, whose body and wheels are separate parts. */
     val canLift get() = bodyBase != null
 
+    // The road: lane markings scroll past at the car's speed.
+    var speedKmh = 0f
+    private var roadAsset: FilamentAsset? = null
+    private var roadLoader: AssetLoader? = null
+    private var dashesEntity = 0
+    private var roadPhase = 0.0
+    private var lastFrameNs = 0L
+
+    /** Extra data drawn around the car. Heading in degrees from north (null without GPS), g-forces in g. */
+    var heading: Float? = null
+    var gForward = 0f
+    var gSide = 0f
+    var maxPitch = 0f
+    var maxRoll = 0f
+
     /** Called after each drawn frame, so the angle drawing can follow the car. */
     var onFrame: (() -> Unit)? = null
 
@@ -93,7 +113,23 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
         val li = lm.getInstance(viewer.light)
         lm.setDirection(li, -0.45f, -0.75f, -0.5f)
         lm.setIntensity(li, 90_000f)
+        lm.setShadowCaster(li, false)
+        // Keep it smooth on the phone: no shadow maps or screen effects, cheap edge smoothing,
+        // and let Filament lower the resolution a little when the phone is busy.
+        val v = viewer.view
+        v.isShadowingEnabled = false
+        v.ambientOcclusionOptions = v.ambientOcclusionOptions.apply { enabled = false }
+        v.bloomOptions = v.bloomOptions.apply { enabled = false }
+        v.screenSpaceReflectionsOptions = v.screenSpaceReflectionsOptions.apply { enabled = false }
+        v.multiSampleAntiAliasingOptions = v.multiSampleAntiAliasingOptions.apply { enabled = false }
+        v.antiAliasing = com.google.android.filament.View.AntiAliasing.FXAA
+        v.dynamicResolutionOptions = v.dynamicResolutionOptions.apply {
+            enabled = true
+            minScale = 0.6f
+            quality = com.google.android.filament.View.QualityLevel.MEDIUM
+        }
         setBackground(0.93f, 0.95f, 0.97f)
+        loadRoad()
         surface.setOnTouchListener { v, ev ->
             lastTouch = System.currentTimeMillis()
             gestures.onTouchEvent(ev)
@@ -164,6 +200,45 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
         }
     }
 
+    private fun loadRoad() {
+        try {
+            val e = viewer.engine
+            val loader = AssetLoader(e, UbershaderProvider(e), EntityManager.get())
+            val a = loader.createAsset(readAsset("road.glb")) ?: return
+            val rl = ResourceLoader(e)
+            rl.loadResources(a)
+            rl.destroy()
+            a.releaseSourceData()
+            viewer.scene.addEntities(a.entities)
+            roadAsset = a
+            roadLoader = loader
+            dashesEntity = a.getFirstEntityByName("Dashes")
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** The car's half width, height and length as drawn (after sizing and turning). */
+    private fun fitted(): FloatArray? {
+        val asset = viewer.asset ?: return null
+        val box = asset.boundingBox.halfExtent
+        val sc = 1.9f / (2f * maxOf(box[0], box[1], box[2]).coerceAtLeast(1e-4f))
+        var hx = box[0] * sc; var hy = box[1] * sc; var hz = box[2] * sc
+        if (standUp) { val t = hy; hy = hz; hz = t }
+        if (((yawFix / 90f).toInt() % 2) == 1) { val t = hx; hx = hz; hz = t }
+        return floatArrayOf(hx, hy, hz)
+    }
+
+    /** Puts the road under the wheels at the car's scale (the road model is in metres) and scrolls the lane marks. */
+    private fun applyRoad(dtS: Double) {
+        val a = roadAsset ?: return
+        val f = fitted() ?: return
+        val k = 2f * f[2] / 4.95f // the LC200 is 4.95 m long
+        roadPhase = (roadPhase + speedKmh / 3.6 * dtS) % 9.0
+        val tm = viewer.engine.transformManager
+        tm.setTransform(tm.getInstance(a.root), M4.mul(M4.translate(0f, -f[1], 0f), M4.scale(k)))
+        if (dashesEntity != 0) tm.setTransform(tm.getInstance(dashesEntity), M4.translate(0f, 0f, -roadPhase.toFloat()))
+    }
+
     private fun readAsset(name: String): ByteBuffer {
         val bytes = ctx.assets.open(name).use { it.readBytes() }
         return ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder()).put(bytes).also { it.rewind() }
@@ -188,6 +263,7 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
     fun destroy() {
         pause()
         try { viewer.destroyModel() } catch (_: Throwable) {}
+        try { roadAsset?.let { viewer.scene.removeEntities(it.entities); roadLoader?.destroyAsset(it) } } catch (_: Throwable) {}
     }
 
     override fun doFrame(frameTimeNanos: Long) {
@@ -202,6 +278,9 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
             goHome()
         }
         shownLift += (bodyLiftM - shownLift) * 0.1f
+        val dt = if (lastFrameNs == 0L) 0.0 else ((frameTimeNanos - lastFrameNs) / 1e9).coerceIn(0.0, 0.2)
+        lastFrameNs = frameTimeNanos
+        applyRoad(dt)
         applyTransform()
         applyLift()
         try { viewer.render(frameTimeNanos) } catch (_: Throwable) {}
@@ -228,18 +307,21 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
         val rollLevel: Pair<FloatArray, FloatArray>,
         val rollCar: Pair<FloatArray, FloatArray>,
         val rollArc: List<FloatArray>,
+        val pitchMax: Pair<FloatArray, FloatArray>,
+        val rollMax: Pair<FloatArray, FloatArray>,
+        val ring: List<FloatArray>,
+        val ticks: List<Pair<FloatArray, FloatArray>>,
+        val compass: List<Pair<String, FloatArray>>,
+        val gFrom: FloatArray,
+        val gTo: FloatArray,
     )
 
     fun angleGeom(): AngleGeom? {
-        val asset = viewer.asset ?: return null
         val w = surface.width.toFloat()
         val h = surface.height.toFloat()
         if (w < 10 || h < 10) return null
-        val box = asset.boundingBox.halfExtent
-        val sc = 1.9f / (2f * maxOf(box[0], box[1], box[2]).coerceAtLeast(1e-4f))
-        var hx = box[0] * sc; var hy = box[1] * sc; var hz = box[2] * sc
-        if (standUp) { val t = hy; hy = hz; hz = t }
-        if (((yawFix / 90f).toInt() % 2) == 1) { val t = hx; hx = hz; hz = t }
+        val f = fitted() ?: return null
+        val hx = f[0]; val hy = f[1]; val hz = f[2]
         val view = DoubleArray(16)
         val proj = DoubleArray(16)
         viewer.camera.getViewMatrix(view)
@@ -275,6 +357,31 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
         val lvlX = floatArrayOf(1f, 0f, 0f)
         val carX = dir(1f, 0f, 0f)
         val lx = hx * 1.25f
+        // The trip's steepest angles, as faint lines
+        val mp = M4.rotX(-maxPitch)
+        val maxZ = floatArrayOf(mp[8], mp[9], mp[10])
+        val mr = M4.rotZ(-maxRoll)
+        val maxX = floatArrayOf(mr[0], mr[1], mr[2])
+        // Compass ring on the ground around the car, turned so it matches the real directions
+        val ground = floatArrayOf(0f, -hy, 0f)
+        val rr = hz * 1.3f
+        val ring = (0..64).map { i ->
+            val a = 2 * Math.PI * i / 64
+            screen(floatArrayOf((rr * Math.cos(a)).toFloat(), -hy, (rr * Math.sin(a)).toFloat()))
+        }
+        val ticks = ArrayList<Pair<FloatArray, FloatArray>>()
+        val compass = ArrayList<Pair<String, FloatArray>>()
+        heading?.let { hd ->
+            fun at(bearing: Float, r: Float): FloatArray {
+                val a = Math.toRadians((bearing - hd).toDouble())
+                return screen(floatArrayOf((-Math.sin(a) * r).toFloat(), -hy, (Math.cos(a) * r).toFloat()))
+            }
+            for (b in 0 until 360 step 30) ticks.add(Pair(at(b.toFloat(), rr * 0.96f), at(b.toFloat(), rr * 1.04f)))
+            for ((name, b) in listOf("N" to 0f, "E" to 90f, "S" to 180f, "W" to 270f)) compass.add(Pair(name, at(b, rr * 1.13f)))
+        }
+        // Speeding up, braking and cornering: an arrow on the ground from the car's centre (half a g reaches the ring)
+        val gScale = rr * 2f
+        val gTo = screen(floatArrayOf(-gSide * gScale, -hy, gForward * gScale))
         return AngleGeom(
             Pair(screen(add(pp, lvlZ, -lz)), screen(add(pp, lvlZ, lz))),
             Pair(screen(add(pp, carZ, -lz)), screen(add(pp, carZ, lz))),
@@ -282,6 +389,9 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
             Pair(screen(add(rp, lvlX, -lx)), screen(add(rp, lvlX, lx))),
             Pair(screen(add(rp, carX, -lx)), screen(add(rp, carX, lx))),
             arc(rp, if (shownRoll >= 0) lvlX else floatArrayOf(-1f, 0f, 0f), if (shownRoll >= 0) carX else dir(-1f, 0f, 0f), lx * 0.92f),
+            Pair(screen(add(pp, maxZ, -lz)), screen(add(pp, maxZ, lz))),
+            Pair(screen(add(rp, maxX, -lx)), screen(add(rp, maxX, lx))),
+            ring, ticks, compass, screen(ground), gTo,
         )
     }
 

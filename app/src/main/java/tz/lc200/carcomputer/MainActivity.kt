@@ -363,6 +363,10 @@ class MainActivity : Activity() {
             angles.geom = s.angleGeom()
             angles.pitch = attitude.pitch
             angles.roll = attitude.roll
+            angles.gForward = attitude.gForward
+            angles.gSide = attitude.gSide
+            s.gForward = attitude.gForward.toFloat()
+            s.gSide = attitude.gSide.toFloat()
             angles.invalidate()
         }
         showHeight()
@@ -614,7 +618,7 @@ class MainActivity : Activity() {
         val litres = fuel.litresLeft(level)
         tileFuelLevel.set(
             if (level != null) "${level.roundToInt()}%" else f0(litres),
-            if (level != null) "${litres.roundToInt()} L" else "L (counted)",
+            if (level != null) "${litres.roundToInt()} L" else "L",
             when { litres < 12 -> Pal.URGENT; litres < 25 -> Pal.CAUTION; else -> Pal.OK },
             (litres / fuel.tankL).toFloat(),
         )
@@ -631,8 +635,14 @@ class MainActivity : Activity() {
         // Car angle
         val p = attitude.pitch
         val r = attitude.roll
-        scene?.pitch = p.toFloat()
-        scene?.roll = r.toFloat()
+        scene?.let {
+            it.pitch = p.toFloat()
+            it.roll = r.toFloat()
+            it.speedKmh = speedKmh.toFloat()
+            it.heading = heading?.toFloat()
+            it.maxPitch = tripStats.maxPitch.toFloat()
+            it.maxRoll = tripStats.maxRoll.toFloat()
+        }
         val tiltBad = abs(r) >= 30 || abs(p) >= 35
         val tiltWarn = abs(r) >= 20 || abs(p) >= 25
         val tiltColour = if (tiltBad) Pal.URGENT else if (tiltWarn) Pal.CAUTION else Pal.STRONG
@@ -643,10 +653,9 @@ class MainActivity : Activity() {
         val loc = lastLoc
         val h = heading
         tvHeading.text = listOfNotNull(
-            h?.let { "${Geo.compass(it).replaceFirstChar { c -> c.uppercase() }} ${it.roundToInt()}°" },
+            h?.let { "${it.roundToInt()}°" },
             loc?.takeIf { it.hasAltitude() }?.let { "${it.altitude.roundToInt()} m" },
-            d.ambient?.let { "Outside $it°C" },
-        ).joinToString("  ·  ").ifEmpty { "Waiting for GPS" }
+        ).joinToString("  ·  ").ifEmpty { "No GPS" }
 
         // Trip
         if (d.connected || gpsOk) tripStats.update(dt, speedKmh, d.rpm, rate, d.coolant, d.atfPan, p, r)
@@ -692,11 +701,11 @@ class MainActivity : Activity() {
             Reading("Gearbox oil", f0(d.atfPan), atfUnit, tempState(d.atfPan, 110.0, 125.0), d.atfPan?.let { ((it - 40) / 90).toFloat() }),
             Reading("Torque converter", f0(d.atfConverter), atfUnit, tempState(d.atfConverter, 115.0, 130.0)),
             Reading("Intake air", f0(d.iat?.toDouble()), "°C".takeIf { d.iat != null } ?: na(d, "0F").ifEmpty { "°C" }, tempState(d.iat?.toDouble(), 55.0, 70.0)),
-            Reading("Battery", f1(v), if (running) "V charging" else "V", bat),
+            Reading(if (running) "Battery (charging)" else "Battery", f1(v), "V", bat),
             Reading("Engine load", f0(d.load?.toDouble()), "%", if (d.load == null) Pal.MUTED else Pal.OK, d.load?.let { it / 100f }),
             Reading("Throttle", f0(d.throttle?.toDouble()), "%", if (d.throttle == null) Pal.MUTED else Pal.OK, d.throttle?.let { it / 100f }),
             if (d.oilTemp != null) Reading("Engine oil", f0(d.oilTemp.toDouble()), "°C", tempState(d.oilTemp.toDouble(), 120.0, 135.0))
-            else Reading("Ignition timing", f1(d.timing), "° advance", if (d.timing == null) Pal.MUTED else Pal.OK),
+            else Reading("Ignition timing", f1(d.timing), "°", if (d.timing == null) Pal.MUTED else Pal.OK),
         )
     }
 
@@ -708,7 +717,7 @@ class MainActivity : Activity() {
             Reading("This trip", f1(tl100), "L/100km", if (tl100 == null) Pal.MUTED else Pal.OK),
             Reading("Since fill-up", f1(fuel.avgL100()), "L/100km", Pal.OK),
             Reading("Used this trip", f1(tripStats.fuelL), "L", Pal.OK),
-            Reading("Since fill-up", f0(fuel.kmSinceFill), "km, ${fuel.usedSinceFill.roundToInt()} L", Pal.OK),
+            Reading("Km since fill-up", f0(fuel.kmSinceFill), "km", Pal.OK),
             Reading("Fuel gauge", d.fuelLevel?.let { "${it.roundToInt()}%" } ?: "--", if (d.fuelLevel == null && d.connected && !d.has("2F")) "not given" else "", if (d.fuelLevel == null) Pal.MUTED else Pal.OK, d.fuelLevel?.let { (it / 100).toFloat() }),
             Reading("Fuel trim", trim?.let { String.format(Locale.US, "%+.0f", it) } ?: "--", "%", if (trim == null) Pal.MUTED else if (abs(trim) > 15) Pal.CAUTION else Pal.OK),
             Reading("Airflow", f1(d.maf), "g/s", if (d.maf == null) Pal.MUTED else Pal.OK),
@@ -733,12 +742,12 @@ class MainActivity : Activity() {
         val a = attitude
         fun deg(v: Double) = "${abs(v).roundToInt()}°"
         return listOf(
-            Reading("Nose", deg(a.pitch), if (a.pitch >= 0) "up" else "down", tempState(abs(a.pitch), 25.0, 35.0)),
-            Reading("Lean", deg(a.roll), if (a.roll >= 0) "left down" else "right down", tempState(abs(a.roll), 20.0, 30.0)),
-            Reading("Steepest this trip", deg(tripStats.maxPitch), if (tripStats.maxPitch >= 0) "up" else "down", Pal.OK),
-            Reading("Most lean this trip", deg(tripStats.maxRoll), if (tripStats.maxRoll >= 0) "left" else "right", Pal.OK),
-            Reading("Speeding up / braking", String.format(Locale.US, "%+.2f", a.gForward), "g", if (abs(a.gForward) > 0.5) Pal.CAUTION else Pal.OK),
-            Reading("Cornering", String.format(Locale.US, "%.2f", abs(a.gSide)), if (a.gSide >= 0) "g right" else "g left", if (abs(a.gSide) > 0.4) Pal.CAUTION else Pal.OK),
+            Reading(if (a.pitch >= 0) "Nose up" else "Nose down", deg(a.pitch), "", tempState(abs(a.pitch), 25.0, 35.0)),
+            Reading(if (a.roll >= 0) "Lean (left down)" else "Lean (right down)", deg(a.roll), "", tempState(abs(a.roll), 20.0, 30.0)),
+            Reading("Steepest this trip", deg(tripStats.maxPitch), "", Pal.OK),
+            Reading("Most lean this trip", deg(tripStats.maxRoll), "", Pal.OK),
+            Reading(if (a.gForward >= 0) "Speeding up" else "Braking", String.format(Locale.US, "%.2f", abs(a.gForward)), "g", if (abs(a.gForward) > 0.5) Pal.CAUTION else Pal.OK),
+            Reading(if (a.gSide >= 0) "Cornering right" else "Cornering left", String.format(Locale.US, "%.2f", abs(a.gSide)), "g", if (abs(a.gSide) > 0.4) Pal.CAUTION else Pal.OK),
             Reading("Altitude", loc?.takeIf { it.hasAltitude() }?.altitude?.roundToInt()?.toString() ?: "--", "m", if (loc == null) Pal.MUTED else Pal.OK),
             Reading("Outside air", obdData.ambient?.toString() ?: "--", if (obdData.ambient == null && obdData.connected && !obdData.has("46")) "not given" else "°C", if (obdData.ambient == null) Pal.MUTED else Pal.OK),
         )
