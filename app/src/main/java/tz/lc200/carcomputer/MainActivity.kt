@@ -303,7 +303,12 @@ class MainActivity : Activity() {
         }
     }
 
+    /** "auto" follows sunset and sunrise; "light" and "dark" stay fixed. Set in the menu. */
     private fun isNightNow(): Boolean {
+        when (prefs.getString("theme", "auto")) {
+            "light" -> return false
+            "dark" -> return true
+        }
         // Tanzania is near the equator: sunrise about 6:30, sunset about 18:45 all year.
         val c = Calendar.getInstance()
         val minutes = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
@@ -836,6 +841,9 @@ class MainActivity : Activity() {
             flash("Level set. Angles now read from here")
         })
         actions.add(Pair("3D car: model and colour") { modelDialog() })
+        actions.add(Pair("Screen colours: " + when (prefs.getString("theme", "auto")) {
+            "light" -> "always light"; "dark" -> "always dark"; else -> "automatic (dark after sunset)"
+        }) { themeDialog() })
         actions.add(Pair("Notices: petrol stations and mosques") { notificationsDialog() })
         val withCar = CarPowerService.enabled(this)
         actions.add(Pair(if (withCar) "Start with the car: ON (tap to turn off)" else "Start with the car: OFF (tap to turn on)") {
@@ -857,6 +865,21 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
             .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun themeDialog() {
+        val keys = arrayOf("auto", "light", "dark")
+        val names = arrayOf("Automatic (dark after sunset)", "Always light", "Always dark")
+        val cur = keys.indexOf(prefs.getString("theme", "auto")).coerceAtLeast(0)
+        AlertDialog.Builder(this)
+            .setTitle("Screen colours")
+            .setSingleChoiceItems(names, cur) { d, i ->
+                prefs.edit().putString("theme", keys[i]).apply()
+                Pal.setNight(isNightNow())
+                applyTheme()
+                d.dismiss()
+            }
             .show()
     }
 
