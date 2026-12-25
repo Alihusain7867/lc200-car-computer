@@ -117,7 +117,7 @@ class CarScene(private val ctx: Context, val surface: SurfaceView) : Choreograph
         // Keep it smooth on the phone: no shadow maps or screen effects, cheap edge smoothing,
         // and let Filament lower the resolution a little when the phone is busy.
         val v = viewer.view
-        v.isShadowingEnabled = false
+        v.setShadowingEnabled(false)
         v.ambientOcclusionOptions = v.ambientOcclusionOptions.apply { enabled = false }
         v.bloomOptions = v.bloomOptions.apply { enabled = false }
         v.screenSpaceReflectionsOptions = v.screenSpaceReflectionsOptions.apply { enabled = false }
