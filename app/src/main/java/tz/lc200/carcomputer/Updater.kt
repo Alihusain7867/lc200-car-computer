@@ -59,6 +59,29 @@ class Updater(private val act: Activity) {
      * Downloads the new app and opens Android's own installer screen for it.
      * The first time, Android asks you to allow this app to install updates.
      */
+    /** Set by the screen to show download progress: (percent 0-100, or -1 when unknown). */
+    var onPercent: ((Int) -> Unit)? = null
+
+    /** Copies the download, reporting progress, and checks the whole file arrived. */
+    private fun copyWithProgress(c: HttpURLConnection, out: java.io.OutputStream): Long {
+        val total = c.contentLengthLong
+        var done = 0L
+        var lastPct = -2
+        val buf = ByteArray(1 shl 16)
+        c.inputStream.use { inp ->
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                done += n
+                val pct = if (total > 0) (done * 100 / total).toInt() else -1
+                if (pct != lastPct) { lastPct = pct; act.runOnUiThread { onPercent?.invoke(pct) } }
+            }
+        }
+        if (total > 0 && done != total) throw Exception("download incomplete (${done / 1_000_000} of ${total / 1_000_000} MB), check the internet and try again")
+        return done
+    }
+
     fun install(onProgress: (String) -> Unit) {
         if (Build.VERSION.SDK_INT >= 26 && !act.packageManager.canRequestPackageInstalls()) {
             onProgress("Allow updates, then tap Install app update again")
@@ -103,9 +126,13 @@ class Updater(private val act: Activity) {
         }
         val uri = resolver.insert(col, values) ?: throw Exception("can't save to Downloads")
         var bytes = 0L
-        resolver.openOutputStream(uri)?.use { out ->
-            open(BASE + "LC200-Car-Computer.apk").inputStream.use { inp -> bytes = inp.copyTo(out) }
-        } ?: throw Exception("can't write to Downloads")
+        try {
+            resolver.openOutputStream(uri)?.use { out -> bytes = copyWithProgress(open(BASE + "LC200-Car-Computer.apk"), out) }
+                ?: throw Exception("can't write to Downloads")
+        } catch (e: Exception) {
+            try { resolver.delete(uri, null, null) } catch (_: Exception) {}
+            throw e
+        }
         if (bytes < 1_000_000) {
             resolver.delete(uri, null, null)
             throw Exception("download incomplete")
@@ -119,7 +146,7 @@ class Updater(private val act: Activity) {
     /** Older Android versions: keep the file inside the app. */
     private fun downloadToCache(): android.net.Uri {
         val file = File(act.cacheDir, "update.apk")
-        open(BASE + "LC200-Car-Computer.apk").inputStream.use { inp -> file.outputStream().use { inp.copyTo(it) } }
+        file.outputStream().use { copyWithProgress(open(BASE + "LC200-Car-Computer.apk"), it) }
         return androidx.core.content.FileProvider.getUriForFile(act, "tz.lc200.carcomputer.files", file)
     }
 }

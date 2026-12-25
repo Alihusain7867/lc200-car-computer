@@ -39,6 +39,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -983,8 +984,35 @@ class MainActivity : Activity() {
 
     // ---------- Updates ----------
 
+    /** Downloads the update with a progress window, then explains the install step before Android's installer opens. */
     private fun installUpdate() {
-        updater.install { msg -> flash(msg) }
+        val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
+        val txt = TextView(this).apply { text = "Starting…"; setPadding(0, dp(8f), 0, 0) }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24f), dp(12f), dp(24f), dp(4f))
+            addView(bar); addView(txt)
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Downloading version ${updater.available}")
+            .setView(box)
+            .setCancelable(false)
+            .create()
+        updater.onPercent = { pct ->
+            if (pct >= 0) { bar.isIndeterminate = false; bar.progress = pct; txt.text = "$pct%" }
+            else { bar.isIndeterminate = true; txt.text = "Downloading…" }
+        }
+        var shown = false
+        updater.install { msg ->
+            when {
+                msg.startsWith("Downloading") -> { if (!shown) { dlg.show(); shown = true } }
+                msg.startsWith("Tap Update") -> {
+                    dlg.dismiss()
+                    Toast.makeText(this, "Tap Update. If it sits on \"Installing\" for over a minute, Play Protect is checking it: see the notification bar.", Toast.LENGTH_LONG).show()
+                }
+                else -> { dlg.dismiss(); flash(msg) }
+            }
+        }
     }
 
     private val installReceiver = object : BroadcastReceiver() {
